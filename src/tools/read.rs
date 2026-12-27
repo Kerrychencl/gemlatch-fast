@@ -1,12 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{self, Cursor, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use grep_regex::RegexMatcher;
-use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use ignore::overrides::OverrideBuilder;
 use regex::Regex;
 use rmcp::model::ContentBlock;
@@ -17,8 +15,9 @@ use super::args::{
     BatchReadArgs, CodeContextArgs, CodeOutlineArgs, CodeSearchArgs, OutlineMode, ReadImageArgs,
     WorkspaceSnapshotArgs,
 };
+use super::batch_search::{collect_single_line_hits, expand_context_lines};
 use super::helpers::{clip_chars, poisoned, problem, read_lossy, read_text, walk};
-use super::{AgentTools, GitDiffArgs, MAX_FILE_BYTES, TRUNCATED, ToolResult, ToolText};
+use super::{AgentTools, GitDiffArgs, TRUNCATED, ToolResult, ToolText};
 use crate::guard::truncate_utf8;
 use crate::redact::{TextKind, text_kind_for_path};
 use crate::sandbox::ReadablePath;
@@ -438,7 +437,7 @@ impl AgentTools {
     ) -> ToolResult<ToolText> {
         let resolved = self.resolve_read_path(args.subpath.as_deref().unwrap_or("."))?;
         let path = resolved.path.as_path();
-        let matcher = RegexMatcher::new(&args.pattern)?;
+        let regex = Regex::new(&args.pattern)?;
         let context = usize::from(args.context.unwrap_or(2));
         let max_hits = args.max_hits.unwrap_or(60);
         let filter = if let Some(glob) = &args.glob {
@@ -464,15 +463,6 @@ impl AgentTools {
         let mut hits = 0;
         let mut redacted = 0usize;
         let mut limited = max_hits == 0;
-        let mut searcher = SearcherBuilder::new();
-        searcher
-            .line_number(true)
-            .before_context(context)
-            .after_context(context)
-            .binary_detection(BinaryDetection::quit(b'\0'))
-            .heap_limit(Some(MAX_FILE_BYTES as usize));
-        let mut searcher = searcher.build();
-        let preview = Regex::new(&args.pattern).ok();
         for entry in walk(path, &self.sandbox).build() {
             if cancel.is_cancelled() {
                 return Err(problem("execution was cancelled"));
@@ -518,31 +508,31 @@ impl AgentTools {
                 .redactor
                 .redact_counted(text_kind_for_path(&safe_path.path), &source);
             redacted += secrets;
-            let mut sink = SearchSink::new(
-                max_hits - hits,
-                context,
-                self.response_bytes.saturating_sub(output.len()),
-                preview.as_ref(),
-                relative.len(),
-            );
-            if let Err(error) =
-                searcher.search_reader(&matcher, Cursor::new(source.as_bytes()), &mut sink)
-            {
-                output.push_str(&format!("{relative}: [search warning] {error}\n"));
+            let lines: Vec<&str> = source.lines().collect();
+            let remaining = max_hits - hits;
+            let (matched, _, file_limited) = collect_single_line_hits(&lines, &regex, remaining);
+            if matched.is_empty() {
                 continue;
             }
-            if sink.binary {
-                continue;
-            }
-            for (line, text) in sink.rows {
-                output.push_str(&format!("{relative}:{line}: {text}\n"));
+            for item in expand_context_lines(&lines, &matched, context) {
+                if output.len() >= self.response_bytes {
+                    limited = true;
+                    break;
+                }
+                let span = if item.is_match && item.text.len() > 200 {
+                    item.match_span
+                } else {
+                    None
+                };
+                let text = search_line_preview(&item.text, span);
+                output.push_str(&format!("{relative}:{}: {text}\n", item.line_num));
                 if output.len() >= self.response_bytes {
                     limited = true;
                     break;
                 }
             }
-            hits += sink.hits;
-            limited |= sink.limited;
+            hits += matched.len();
+            limited |= file_limited;
         }
         if limited {
             output.push_str("[hits/output limited; narrow pattern or subpath]\n");
@@ -937,7 +927,7 @@ impl AgentTools {
                             break 'match_scan;
                         }
                         matched += 1;
-                        let text = search_line_preview(line, Some(found));
+                        let text = search_line_preview(line, Some((found.start(), found.end())));
                         let digest = crate::read_output::sha256_hex(
                             format!("{path}:{line_number}: {text}").as_bytes(),
                         );
@@ -1643,17 +1633,17 @@ fn code_context_response(
     })
 }
 
-fn search_line_preview(raw: &str, found: Option<regex::Match<'_>>) -> String {
+fn search_line_preview(raw: &str, found: Option<(usize, usize)>) -> String {
     if raw.len() > 200
-        && let Some(found) = found
-        && raw[..found.end()].chars().take(200).count() >= 200
+        && let Some((match_start, match_end)) = found
+        && raw[..match_end].chars().take(200).count() >= 200
     {
-        let start = raw[..found.start()]
+        let start = raw[..match_start]
             .char_indices()
             .rev()
             .nth(39)
             .map_or(0, |(index, _)| index);
-        let column = raw[..found.start()].chars().count() + 1;
+        let column = raw[..match_start].chars().count() + 1;
         format!("... [col {column}] {}", clip_chars(&raw[start..], 200))
     } else {
         clip_chars(raw, 200)
@@ -1671,97 +1661,6 @@ fn outline_fallback(source: &str, output: &mut Vec<String>) {
             let header = line.split(['{', ';']).next().unwrap_or(line).trim();
             output.push(format!("L{} {}", index + 1, clip_chars(header, 500)));
         }
-    }
-}
-
-struct SearchSink<'a> {
-    preview: Option<&'a Regex>,
-    path_len: usize,
-    rows: Vec<(u64, String)>,
-    hits: usize,
-    max_hits: usize,
-    context: usize,
-    last_hit: u64,
-    binary: bool,
-    limited: bool,
-    bytes: usize,
-    max_bytes: usize,
-}
-
-impl<'a> SearchSink<'a> {
-    fn new(
-        max_hits: usize,
-        context: usize,
-        max_bytes: usize,
-        preview: Option<&'a Regex>,
-        path_len: usize,
-    ) -> Self {
-        Self {
-            preview,
-            path_len,
-            rows: Vec::new(),
-            hits: 0,
-            max_hits,
-            context,
-            last_hit: 0,
-            binary: false,
-            limited: false,
-            bytes: 0,
-            max_bytes,
-        }
-    }
-
-    fn push(&mut self, line: u64, bytes: &[u8], matched: bool) -> bool {
-        if self.rows.last().is_some_and(|(last, _)| *last == line) {
-            return true;
-        }
-        if self.bytes >= self.max_bytes {
-            self.limited = true;
-            return false;
-        }
-        let raw = String::from_utf8_lossy(bytes);
-        let raw = raw.trim_end_matches(['\n', '\r']);
-        let found = if matched && raw.len() > 200 {
-            self.preview.and_then(|regex| regex.find(raw))
-        } else {
-            None
-        };
-        let text = search_line_preview(raw, found);
-        self.bytes += text.len() + self.path_len + 8;
-        self.rows.push((line, text));
-        true
-    }
-}
-
-impl Sink for SearchSink<'_> {
-    type Error = io::Error;
-
-    fn matched(&mut self, _: &Searcher, found: &SinkMatch<'_>) -> io::Result<bool> {
-        let line = found.line_number().unwrap_or(1);
-        if self.hits >= self.max_hits {
-            self.limited = true;
-            if line > self.last_hit.saturating_add(self.context as u64) {
-                return Ok(false);
-            }
-        } else {
-            self.hits += 1;
-            self.last_hit = line;
-        }
-        Ok(self.push(line, found.bytes(), true))
-    }
-
-    fn context(&mut self, _: &Searcher, context: &SinkContext<'_>) -> io::Result<bool> {
-        let line = context.line_number().unwrap_or(1);
-        if self.hits >= self.max_hits && line > self.last_hit.saturating_add(self.context as u64) {
-            self.limited = true;
-            return Ok(false);
-        }
-        Ok(self.push(line, context.bytes(), false))
-    }
-
-    fn binary_data(&mut self, _: &Searcher, _: u64) -> io::Result<bool> {
-        self.binary = true;
-        Ok(false)
     }
 }
 

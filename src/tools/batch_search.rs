@@ -574,14 +574,14 @@ fn extract_file_symbols(path: &Path, safe_source: &str) -> Vec<crate::symbols::S
 // Mode 1 & 2: text / regex
 // ---------------------------------------------------------------------------
 
-type MatchSpan = (usize, usize);
-type MatchedLine = (usize, Option<MatchSpan>);
+pub(super) type MatchSpan = (usize, usize);
+pub(super) type MatchedLine = (usize, Option<MatchSpan>);
 
-struct LineHit {
-    line_num: usize,
-    text: String,
-    is_match: bool,
-    match_span: Option<MatchSpan>,
+pub(super) struct LineHit {
+    pub(super) line_num: usize,
+    pub(super) text: String,
+    pub(super) is_match: bool,
+    pub(super) match_span: Option<MatchSpan>,
 }
 
 fn build_search_regex(query: &BatchSearchQuery) -> ToolResult<Regex> {
@@ -601,7 +601,7 @@ fn build_search_regex(query: &BatchSearchQuery) -> ToolResult<Regex> {
         .map_err(|error| problem(format!("invalid pattern '{}': {error}", query.pattern)))
 }
 
-fn collect_single_line_hits(
+pub(super) fn collect_single_line_hits(
     lines: &[&str],
     regex: &Regex,
     max_matches: usize,
@@ -676,7 +676,7 @@ fn collect_multiline_hits(
     (hits, match_count, truncated)
 }
 
-fn expand_context_lines(
+pub(super) fn expand_context_lines(
     lines: &[&str],
     matched: &[MatchedLine],
     context_lines: usize,
