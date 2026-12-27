@@ -1999,4 +1999,168 @@ mod mcp_tests {
             "before\n"
         );
     }
+
+    #[tokio::test]
+    async fn single_task_post_abort_mutations_are_rejected_with_or_without_task_id() {
+        use crate::local_request::RequestRole;
+        use crate::task_bus::{FinalizeTaskRequest, SubmitTaskRequest, TaskStatus};
+
+        let (dir, server, bus) = delegate_server();
+        let target = dir.path().join("root").join("demo.txt");
+        fs::write(&target, "v1\n").unwrap();
+        let cancel = CancellationToken::new();
+
+        let make_patch = |old_str: &str, new_str: &str, tid: Option<&str>| {
+            let mut args = serde_json::Map::new();
+            args.insert(
+                "edits".into(),
+                serde_json::json!([{
+                    "path": "demo.txt",
+                    "old_str": old_str,
+                    "new_str": new_str
+                }]),
+            );
+            if let Some(tid) = tid {
+                args.insert("task_id".into(), serde_json::json!(tid));
+            }
+            CallToolRequestParams::new("safe_patch").with_arguments(args)
+        };
+
+        // 1. Single task times out (require_task_id = false).
+        let req1: SubmitTaskRequest =
+            serde_json::from_value(serde_json::json!({ "prompt": "single task" })).unwrap();
+        let task1 = bus.submit_task(req1).unwrap();
+        bus.finalize_task(
+            &task1.task_id,
+            FinalizeTaskRequest {
+                status: TaskStatus::TimedOut,
+                summary: Some("timed out".into()),
+                changed_files: vec![],
+                verification: None,
+                blockers: vec![],
+                questions: vec![],
+                risk_points: vec![],
+                abort_inflight: true,
+                approval_card: false,
+                actual_model: None,
+                error_code: Some("timed_out".into()),
+                duration_ms: None,
+                approval_tool: None,
+            },
+        )
+        .unwrap();
+
+        // 2. Worker safe_patch WITHOUT task_id is blocked.
+        let orphan_no_id = server
+            .guarded_call_as(
+                make_patch("v1", "v2", None),
+                cancel.clone(),
+                RequestRole::Worker,
+            )
+            .await
+            .unwrap();
+        let orphan_no_id_wire = serde_json::to_value(ServerResult::from(orphan_no_id)).unwrap();
+        assert_eq!(orphan_no_id_wire["isError"], true, "{orphan_no_id_wire}");
+        let msg = orphan_no_id_wire["content"][0]["text"].as_str().unwrap();
+        assert!(msg.contains("mutation rejected"), "{msg}");
+        assert!(msg.contains("TimedOut"), "{msg}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "v1\n");
+
+        // 3. Worker safe_patch WITH the timed-out task_id is also blocked.
+        let orphan_with_id = server
+            .guarded_call_as(
+                make_patch("v1", "v2", Some(&task1.task_id)),
+                cancel.clone(),
+                RequestRole::Worker,
+            )
+            .await
+            .unwrap();
+        let orphan_with_id_wire = serde_json::to_value(ServerResult::from(orphan_with_id)).unwrap();
+        assert_eq!(orphan_with_id_wire["isError"], true, "{orphan_with_id_wire}");
+        assert!(
+            orphan_with_id_wire["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("already finalized")
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "v1\n");
+
+        // 4. Read-only inspection without task_id still succeeds.
+        let snap = server
+            .guarded_call_as(
+                CallToolRequestParams::new("workspace_snapshot"),
+                cancel.clone(),
+                RequestRole::Worker,
+            )
+            .await
+            .unwrap();
+        let snap_wire = serde_json::to_value(ServerResult::from(snap)).unwrap();
+        assert_ne!(snap_wire["isError"], true, "{snap_wire}");
+
+        // 5. Submitting a new active task clears the block; cancelling it blocks again.
+        let req2: SubmitTaskRequest =
+            serde_json::from_value(serde_json::json!({ "prompt": "next task" })).unwrap();
+        let task2 = bus.submit_task(req2).unwrap();
+        let active_ok = server
+            .guarded_call_as(
+                make_patch("v1", "v2", None),
+                cancel.clone(),
+                RequestRole::Worker,
+            )
+            .await
+            .unwrap();
+        let active_ok_wire = serde_json::to_value(ServerResult::from(active_ok)).unwrap();
+        assert_ne!(active_ok_wire["isError"], true, "{active_ok_wire}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "v2\n");
+
+        bus.cancel_task(&task2.task_id).unwrap();
+        let after_cancel = server
+            .guarded_call_as(
+                make_patch("v2", "v3", None),
+                cancel.clone(),
+                RequestRole::Worker,
+            )
+            .await
+            .unwrap();
+        let after_cancel_wire = serde_json::to_value(ServerResult::from(after_cancel)).unwrap();
+        assert_eq!(after_cancel_wire["isError"], true, "{after_cancel_wire}");
+        assert!(
+            after_cancel_wire["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Cancelled")
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "v2\n");
+
+        // 6. Completing a subsequent task normally does NOT block manual edits.
+        let req3: SubmitTaskRequest =
+            serde_json::from_value(serde_json::json!({ "prompt": "clean task" })).unwrap();
+        let task3 = bus.submit_task(req3).unwrap();
+        bus.finalize_task(
+            &task3.task_id,
+            FinalizeTaskRequest {
+                status: TaskStatus::Completed,
+                summary: Some("done".into()),
+                changed_files: vec![],
+                verification: None,
+                blockers: vec![],
+                questions: vec![],
+                risk_points: vec![],
+                abort_inflight: false,
+                approval_card: false,
+                actual_model: None,
+                error_code: None,
+                duration_ms: None,
+                approval_tool: None,
+            },
+        )
+        .unwrap();
+        let manual_ok = server
+            .guarded_call_as(make_patch("v2", "v3", None), cancel, RequestRole::Worker)
+            .await
+            .unwrap();
+        let manual_ok_wire = serde_json::to_value(ServerResult::from(manual_ok)).unwrap();
+        assert_ne!(manual_ok_wire["isError"], true, "{manual_ok_wire}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "v3\n");
+    }
 }

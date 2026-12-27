@@ -1797,6 +1797,25 @@ impl TaskBus {
             .map(|task| task.task_id.clone())
     }
 
+    /// When no task is active and the most recent task ended abnormally
+    /// (`TimedOut`, `Cancelled`, or `RateLimited`), returns its `(task_id, status)`.
+    /// Used to reject orphan post-abort mutations from a web worker that omitted `task_id`.
+    pub fn aborted_tail_task(&self) -> Option<(String, TaskStatus)> {
+        let guard = lock_unpoisoned(&self.state);
+        if guard.data.tasks.iter().any(|task| !task.status.is_terminal()) {
+            return None;
+        }
+        let last = guard.data.tasks.last()?;
+        if matches!(
+            last.status,
+            TaskStatus::TimedOut | TaskStatus::Cancelled | TaskStatus::RateLimited
+        ) {
+            Some((last.task_id.clone(), last.status))
+        } else {
+            None
+        }
+    }
+
     pub fn active_task_ids(&self) -> Vec<String> {
         let guard = lock_unpoisoned(&self.state);
         guard
