@@ -577,9 +577,9 @@ fn extract_file_symbols(path: &Path, safe_source: &str) -> Vec<crate::symbols::S
 pub(super) type MatchSpan = (usize, usize);
 pub(super) type MatchedLine = (usize, Option<MatchSpan>);
 
-pub(super) struct LineHit {
+pub(super) struct LineHit<'a> {
     pub(super) line_num: usize,
-    pub(super) text: String,
+    pub(super) text: &'a str,
     pub(super) is_match: bool,
     pub(super) match_span: Option<MatchSpan>,
 }
@@ -605,28 +605,27 @@ pub(super) fn collect_single_line_hits(
     lines: &[&str],
     regex: &Regex,
     max_matches: usize,
-) -> (Vec<MatchedLine>, usize, bool) {
+) -> (Vec<MatchedLine>, bool) {
     let mut hits = Vec::new();
-    let mut total = 0usize;
     let mut truncated = false;
     for (idx, line) in lines.iter().enumerate() {
         if let Some(found) = regex.find(line) {
-            total += 1;
             if hits.len() < max_matches {
                 hits.push((idx + 1, Some((found.start(), found.end()))));
             } else {
                 truncated = true;
+                break;
             }
         }
     }
-    (hits, total, truncated)
+    (hits, truncated)
 }
 
 fn collect_multiline_hits(
     text: &str,
     regex: &Regex,
     max_matches: usize,
-) -> (Vec<MatchedLine>, usize, bool) {
+) -> (Vec<MatchedLine>, bool) {
     let mut line_starts = vec![0usize];
     for (idx, byte) in text.bytes().enumerate() {
         if byte == b'\n' {
@@ -636,11 +635,9 @@ fn collect_multiline_hits(
 
     let mut seen_lines = BTreeSet::new();
     let mut hits = Vec::new();
-    let mut match_count = 0usize;
     let mut truncated = false;
 
-    for found in regex.find_iter(text) {
-        match_count += 1;
+    'matches: for found in regex.find_iter(text) {
         let start = found.start();
         let end_inclusive = found.end().saturating_sub(1).max(start);
         let first_line_idx = match line_starts.binary_search(&start) {
@@ -658,7 +655,7 @@ fn collect_multiline_hits(
             }
             if hits.len() >= max_matches {
                 truncated = true;
-                continue;
+                break 'matches;
             }
             let line_start = line_starts[line_idx];
             let line_end = line_starts
@@ -673,41 +670,45 @@ fn collect_multiline_hits(
             hits.push((line_num, Some((rel_start, rel_end))));
         }
     }
-    (hits, match_count, truncated)
+    (hits, truncated)
 }
 
-pub(super) fn expand_context_lines(
-    lines: &[&str],
+pub(super) fn expand_context_lines<'a>(
+    lines: &[&'a str],
     matched: &[MatchedLine],
     context_lines: usize,
-) -> Vec<LineHit> {
-    let mut by_line: BTreeMap<usize, LineHit> = BTreeMap::new();
+    max_rows: usize,
+) -> Vec<LineHit<'a>> {
+    let mut out: Vec<LineHit<'a>> = Vec::new();
+    let mut next_line = 1usize;
     for &(line_num, span) in matched {
+        if out.len() >= max_rows {
+            break;
+        }
         let from = line_num.saturating_sub(context_lines).max(1);
         let to = (line_num + context_lines).min(lines.len());
-        for ln in from..=to {
+        if line_num < next_line
+            && let Some(existing) = out.iter_mut().rev().find(|h| h.line_num == line_num)
+        {
+            existing.is_match = true;
+            existing.match_span = span;
+        }
+        let start = from.max(next_line);
+        for ln in start..=to {
             let text = lines.get(ln - 1).copied().unwrap_or("");
-            if ln == line_num {
-                by_line.insert(
-                    ln,
-                    LineHit {
-                        line_num: ln,
-                        text: text.to_owned(),
-                        is_match: true,
-                        match_span: span,
-                    },
-                );
-            } else {
-                by_line.entry(ln).or_insert_with(|| LineHit {
-                    line_num: ln,
-                    text: text.to_owned(),
-                    is_match: false,
-                    match_span: None,
-                });
-            }
+            let is_match = ln == line_num;
+            out.push(LineHit {
+                line_num: ln,
+                text,
+                is_match,
+                match_span: if is_match { span } else { None },
+            });
+        }
+        if to >= next_line {
+            next_line = to + 1;
         }
     }
-    by_line.into_values().collect()
+    out
 }
 
 fn run_text_or_regex(
@@ -818,7 +819,7 @@ fn run_text_or_regex(
                     continue;
                 }
                 let remaining = max_results - total_kept_matches;
-                let (matched_lines, _total, file_trunc) = if query.multiline {
+                let (matched_lines, file_trunc) = if query.multiline {
                     collect_multiline_hits(normalized.as_ref(), &regex, remaining)
                 } else {
                     collect_single_line_hits(&lines, &regex, remaining)
@@ -828,12 +829,13 @@ fn run_text_or_regex(
                 }
                 total_kept_matches += matched_lines.len();
                 truncated |= file_trunc;
-                let expanded = expand_context_lines(&lines, &matched_lines, context_lines);
+                let expanded =
+                    expand_context_lines(&lines, &matched_lines, context_lines, usize::MAX);
                 let mut block = String::new();
                 block.push_str(&safe_path.display_path);
                 for item in expanded {
                     let sep = if item.is_match { ':' } else { '-' };
-                    let snippet = preview_line(&item.text, item.match_span);
+                    let snippet = preview_line(item.text, item.match_span);
                     block.push_str(&format!("\n  {}{sep} {snippet}", item.line_num));
                 }
                 content_blocks.push(block);

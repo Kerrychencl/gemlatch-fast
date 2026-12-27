@@ -509,12 +509,14 @@ impl AgentTools {
                 .redact_counted(text_kind_for_path(&safe_path.path), &source);
             redacted += secrets;
             let lines: Vec<&str> = source.lines().collect();
-            let remaining = max_hits - hits;
-            let (matched, _, file_limited) = collect_single_line_hits(&lines, &regex, remaining);
+            let budget_left = self.response_bytes.saturating_sub(output.len());
+            let max_rows = (budget_left / (relative.len() + 4)).saturating_add(1);
+            let remaining = (max_hits - hits).min(max_rows);
+            let (matched, file_limited) = collect_single_line_hits(&lines, &regex, remaining);
             if matched.is_empty() {
                 continue;
             }
-            for item in expand_context_lines(&lines, &matched, context) {
+            for item in expand_context_lines(&lines, &matched, context, max_rows) {
                 if output.len() >= self.response_bytes {
                     limited = true;
                     break;
@@ -524,7 +526,7 @@ impl AgentTools {
                 } else {
                     None
                 };
-                let text = search_line_preview(&item.text, span);
+                let text = search_line_preview(item.text, span);
                 output.push_str(&format!("{relative}:{}: {text}\n", item.line_num));
                 if output.len() >= self.response_bytes {
                     limited = true;
