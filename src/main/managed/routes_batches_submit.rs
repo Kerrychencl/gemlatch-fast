@@ -48,8 +48,7 @@ async fn batch_advice(
     let all_read_only = !manifest.tasks.is_empty()
         && manifest.tasks.iter().all(|task| {
             task.access == Some(TaskAccess::ReadOnly)
-                || (task.access.is_none()
-                    && task.template.is_some_and(TaskTemplate::is_read_only))
+                || (task.access.is_none() && task.template.is_some_and(TaskTemplate::is_read_only))
         });
     if let Some(raw) = workspace_root
         .as_deref()
@@ -201,8 +200,7 @@ async fn submit_batch(
     let all_read_only = !manifest.tasks.is_empty()
         && manifest.tasks.iter().all(|task| {
             task.access == Some(TaskAccess::ReadOnly)
-                || (task.access.is_none()
-                    && task.template.is_some_and(TaskTemplate::is_read_only))
+                || (task.access.is_none() && task.template.is_some_and(TaskTemplate::is_read_only))
         });
     let top_level_root = if let Some(raw) = request
         .workspace_root

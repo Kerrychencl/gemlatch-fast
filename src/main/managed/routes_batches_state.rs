@@ -64,9 +64,7 @@ async fn wait_batch(
         ));
     }
     let runtime = state.manager.runtime()?.clone();
-    let checkpoint_path = runtime
-        .batch_checkpoint_path(&batch_id)
-        .map_err(internal)?;
+    let checkpoint_path = runtime.batch_checkpoint_path(&batch_id).map_err(internal)?;
     let timeout = Duration::from_millis(query.timeout_ms.unwrap_or(15_000).min(90_000));
     let deadline = tokio::time::Instant::now() + timeout;
     let mut changes = runtime.subscribe_batch_changes();
@@ -384,7 +382,10 @@ async fn patch_batch_item(
     if (sending || patch.check_review_dispatch || patch.status.as_deref() == Some("preparing"))
         && (checkpoint.status != "running" || checkpoint.paused_reason.is_some())
     {
-        return Err(workspace_conflict(format!("batch is {}", checkpoint.status)));
+        return Err(workspace_conflict(format!(
+            "batch is {}",
+            checkpoint.status
+        )));
     }
     let Some(item) = checkpoint.items.get_mut(patch.index) else {
         return Err(error(
