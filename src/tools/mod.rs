@@ -940,14 +940,17 @@ impl McpServer {
                             .cloned()
                         {
                             bound
-                        } else if explicit_required {
+                        } else {
                             match bus.as_ref().and_then(|b| b.get_task(tid).ok()) {
                                 None => {
-                                    let out = ToolOutput::failure(
-                                        &format!("unknown task_id '{tid}'"),
-                                        uses_json,
-                                    );
-                                    return Ok(out.into_result().into());
+                                    if explicit_required {
+                                        let out = ToolOutput::failure(
+                                            &format!("unknown task_id '{tid}'"),
+                                            uses_json,
+                                        );
+                                        return Ok(out.into_result().into());
+                                    }
+                                    default_core
                                 }
                                 Some(snap) => {
                                     if snap.task.status.is_terminal()
@@ -963,7 +966,9 @@ impl McpServer {
                                             uses_json,
                                         );
                                         return Ok(out.into_result().into());
-                                    } else if snap.task.isolation_branch.is_some() {
+                                    } else if explicit_required
+                                        && snap.task.isolation_branch.is_some()
+                                    {
                                         let out = ToolOutput::failure(
                                             &format!(
                                                 "isolated workspace for task '{tid}' is not registered or no longer active"
@@ -976,8 +981,6 @@ impl McpServer {
                                     }
                                 }
                             }
-                        } else {
-                            default_core
                         }
                     }
                     None => {
@@ -997,6 +1000,17 @@ impl McpServer {
                                 .cloned()
                         {
                             bound
+                        } else if is_mutation
+                            && let Some(bus) = &bus
+                            && let Some((aborted_id, status)) = bus.aborted_tail_task()
+                        {
+                            let out = ToolOutput::failure(
+                                &format!(
+                                    "mutation rejected: no active delegated task (latest task '{aborted_id}' already ended with status {status:?}); stop editing and wait for a new task"
+                                ),
+                                uses_json,
+                            );
+                            return Ok(out.into_result().into());
                         } else {
                             default_core
                         }
@@ -1143,14 +1157,17 @@ impl McpServer {
                                 .cloned()
                             {
                                 bound
-                            } else if explicit_required {
+                            } else {
                                 match bus.as_ref().and_then(|b| b.get_task(tid).ok()) {
                                     None => {
-                                        let out = ToolOutput::failure(
-                                            &format!("unknown task_id '{tid}'"),
-                                            uses_json,
-                                        );
-                                        return Ok(out.into_result().into());
+                                        if explicit_required {
+                                            let out = ToolOutput::failure(
+                                                &format!("unknown task_id '{tid}'"),
+                                                uses_json,
+                                            );
+                                            return Ok(out.into_result().into());
+                                        }
+                                        default_core
                                     }
                                     Some(snap) => {
                                         if snap.task.status.is_terminal()
@@ -1166,7 +1183,9 @@ impl McpServer {
                                                 uses_json,
                                             );
                                             return Ok(out.into_result().into());
-                                        } else if snap.task.isolation_branch.is_some() {
+                                        } else if explicit_required
+                                            && snap.task.isolation_branch.is_some()
+                                        {
                                             let out = ToolOutput::failure(
                                                 &format!(
                                                     "isolated workspace for task '{tid}' is not registered or no longer active"
@@ -1179,8 +1198,6 @@ impl McpServer {
                                         }
                                     }
                                 }
-                            } else {
-                                default_core
                             }
                         }
                         None => {

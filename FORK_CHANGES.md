@@ -12,7 +12,7 @@
 - **個人分叉倉庫**：`https://github.com/Kerrychencl/gemlatch-fast`
 - **上游原始倉庫**：`https://github.com/DicSeek/gemlatch`
 - **目前對齊的上游基準版本**：`v0.8.1`（`7a05394`，已包含上游 PR #58、#60、#61、#62 修復）
-- **核心合併版本**：個人分叉 PR #2–#9（涵蓋兩波功能整合、實戰穩定度修補、品質審查加固與三批全倉體檢優化）
+- **核心合併版本**：個人分叉 PR #2–#10（涵蓋兩波功能整合、實戰穩定度修補、品質審查加固、三批全倉體檢優化與單路超時寫檔攔截）
 - **外部依賴變動**：**0 個新增第三方套件**，並主動精簡移除 **14 個**不再需要的套件（完全純 Rust 實作，零額外執行環境依賴）
 
 ---
@@ -61,6 +61,7 @@
 | 鎖防中毒恢復、寫盤快取與超大模組拆分（PR #7） | 全面移除任務匯流排與背景終端管理器的鎖中毒恐慌（改採無中毒恢復）；為已結案任務加上帶遮罩版本號的序列化寫盤快取（換遮罩或補寫欄位自動失效）；將過長的批次搜尋與受管路由依職責拆為獨立子模組。 | `src/task_bus.rs`、`src/tools/shell_tasks.rs`、`src/tools/batch_search.rs`、`src/tools/batch_search/{budget_spill,git_query}.rs` `[新增]`、`src/main/managed.rs`、`src/main/managed/{routes_batches_state,routes_batches_submit,routes_leases}.rs` `[新增]` |
 | 單檔搜尋去重與移除舊搜尋套件（PR #8） | 讓 `code_search` 共用 `batch_search` 的逐行比對與上下文展開核心，刪除重複的搜尋接收器，並從 `Cargo.toml` 與 `Cargo.lock` 移除 `grep-regex`、`grep-searcher` 及其 7 個間接依賴（共精簡 9 個套件）。 | `src/tools/read.rs`、`src/tools/batch_search.rs`、`Cargo.toml`、`Cargo.lock`、`docs/reference.md` |
 | `tokio` 依賴瘦身與搜尋提早截斷優化（PR #9） | 將 `tokio` 從全開（`full`）收斂為實際使用的 10 項功能，再於 `Cargo.lock` 移除 `parking_lot` 等 5 個無用套件；同時優化搜尋核心達上限即停掃、上下文改用零複製切片並依回應容量限制單檔展開量。 | `Cargo.toml`、`Cargo.lock`、`src/tools/batch_search.rs`、`src/tools/read.rs`、`FORK_CHANGES.md` |
+| 單路超時／取消後孤兒寫檔硬攔截（PR #10） | 修補單路委派進入超時（`TimedOut`）、取消（`Cancelled`）或限流（`RateLimited`）終態後，網頁端後續改檔仍被放行的漏洞：不論呼叫端是否附帶任務編號，一律由閘道直接攔截寫入與執行型工具，直到新任務啟動為止（不影響唯讀檢視與正常結案後的手動操作）。 | `src/task_bus.rs`、`src/tools/mod.rs`、`src/tools/tests.rs`、`FORK_CHANGES.md` |
 
 ### 共用接口與個人雲端打包設定
 
