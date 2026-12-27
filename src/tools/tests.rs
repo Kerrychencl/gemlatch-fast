@@ -2076,7 +2076,10 @@ mod mcp_tests {
             .await
             .unwrap();
         let orphan_with_id_wire = serde_json::to_value(ServerResult::from(orphan_with_id)).unwrap();
-        assert_eq!(orphan_with_id_wire["isError"], true, "{orphan_with_id_wire}");
+        assert_eq!(
+            orphan_with_id_wire["isError"], true,
+            "{orphan_with_id_wire}"
+        );
         assert!(
             orphan_with_id_wire["content"][0]["text"]
                 .as_str()

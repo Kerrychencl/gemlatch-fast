@@ -966,7 +966,9 @@ impl McpServer {
                                             uses_json,
                                         );
                                         return Ok(out.into_result().into());
-                                    } else if snap.task.isolation_branch.is_some() {
+                                    } else if explicit_required
+                                        && snap.task.isolation_branch.is_some()
+                                    {
                                         let out = ToolOutput::failure(
                                             &format!(
                                                 "isolated workspace for task '{tid}' is not registered or no longer active"
@@ -1181,7 +1183,9 @@ impl McpServer {
                                                 uses_json,
                                             );
                                             return Ok(out.into_result().into());
-                                        } else if snap.task.isolation_branch.is_some() {
+                                        } else if explicit_required
+                                            && snap.task.isolation_branch.is_some()
+                                        {
                                             let out = ToolOutput::failure(
                                                 &format!(
                                                     "isolated workspace for task '{tid}' is not registered or no longer active"

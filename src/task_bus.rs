@@ -1802,7 +1802,12 @@ impl TaskBus {
     /// Used to reject orphan post-abort mutations from a web worker that omitted `task_id`.
     pub fn aborted_tail_task(&self) -> Option<(String, TaskStatus)> {
         let guard = lock_unpoisoned(&self.state);
-        if guard.data.tasks.iter().any(|task| !task.status.is_terminal()) {
+        if guard
+            .data
+            .tasks
+            .iter()
+            .any(|task| !task.status.is_terminal())
+        {
             return None;
         }
         let last = guard.data.tasks.last()?;
