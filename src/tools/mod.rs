@@ -45,10 +45,10 @@ type ToolError = Box<dyn std::error::Error + Send + Sync>;
 type ToolResult<T> = Result<T, ToolError>;
 
 #[cfg(windows)]
-pub const SERVER_INSTRUCTIONS: &str = "This MCP server provides path-checked tools for a local Rust/TypeScript workspace. Start with workspace_snapshot or code_outline, then code_search and batch_read. Follow BATCH_READ_TRUNCATION JSON remaining line ranges for continuation; read-only output defaults to 96 KiB (configurable). Use git_diff for full per-file working-tree/staged/base-ref patches. Combine edits into safe_patch with verify='cargo_check' for Rust; rollback_last only undoes snapshotted patches, NOT commands. scoped_exec remains a no-shell allowlist. shell_exec is unrestricted OS shell access (PowerShell default, cmd optional), not a sandbox: obtain approval, avoid secrets in commands (logged locally), and inspect exit_code/timed_out/cancelled and the retained output tail.";
+pub const SERVER_INSTRUCTIONS: &str = "This MCP server provides path-checked tools for a local Rust/TypeScript workspace. Start with workspace_snapshot or code_outline (use mode='skeleton' for large files), then prefer batch_search for multi-query recon and batch_read for targeted lines; use run_checks for parallel read-only verification. Follow BATCH_READ_TRUNCATION JSON remaining line ranges for continuation; read-only output defaults to 96 KiB (configurable). Use git_diff for full per-file working-tree/staged/base-ref patches. Combine edits into safe_patch with verify using an allowlist preset (such as cargo_check, tsc_check, or blrec_unittest) and optional rollback_on_verify_fail=true; rollback_last only undoes snapshotted patches, NOT commands. You may piggyback an optional progress object ({title, focus, steps}) on worker tool calls to update the live step checklist with zero extra round-trips. scoped_exec remains a no-shell allowlist. shell_exec is unrestricted OS shell access (PowerShell default, cmd optional), not a sandbox: obtain approval, avoid secrets in commands (logged locally), and inspect exit_code/timed_out/cancelled and the retained output tail.";
 
 #[cfg(not(windows))]
-pub const SERVER_INSTRUCTIONS: &str = "This MCP server provides path-checked tools for a local Rust/TypeScript workspace. Start with workspace_snapshot or code_outline, then code_search and batch_read. Follow BATCH_READ_TRUNCATION JSON remaining line ranges for continuation; read-only output defaults to 96 KiB (configurable). Use git_diff for full per-file working-tree/staged/base-ref patches. Combine edits into safe_patch with verify='cargo_check' for Rust; rollback_last only undoes snapshotted patches, NOT commands. scoped_exec remains a no-shell allowlist. shell_exec is unrestricted OS shell access (Linux/Unix: sh default, powershell via pwsh optional), not a sandbox: obtain approval, avoid secrets in commands (logged locally), and inspect exit_code/timed_out/cancelled and the retained output tail.";
+pub const SERVER_INSTRUCTIONS: &str = "This MCP server provides path-checked tools for a local Rust/TypeScript workspace. Start with workspace_snapshot or code_outline (use mode='skeleton' for large files), then prefer batch_search for multi-query recon and batch_read for targeted lines; use run_checks for parallel read-only verification. Follow BATCH_READ_TRUNCATION JSON remaining line ranges for continuation; read-only output defaults to 96 KiB (configurable). Use git_diff for full per-file working-tree/staged/base-ref patches. Combine edits into safe_patch with verify using an allowlist preset (such as cargo_check, tsc_check, or blrec_unittest) and optional rollback_on_verify_fail=true; rollback_last only undoes snapshotted patches, NOT commands. You may piggyback an optional progress object ({title, focus, steps}) on worker tool calls to update the live step checklist with zero extra round-trips. scoped_exec remains a no-shell allowlist. shell_exec is unrestricted OS shell access (Linux/Unix: sh default, powershell via pwsh optional), not a sandbox: obtain approval, avoid secrets in commands (logged locally), and inspect exit_code/timed_out/cancelled and the retained output tail.";
 
 pub const DELEGATE_INSTRUCTIONS: &str = " Delegation mode is enabled: worker sessions call get_pending_task and report_task_done. Local host clients may orchestrate with batch_submit, batch_status, batch_wait, and batch_cancel; batch orchestration tools are hidden from Gemini Web origins.";
 
@@ -86,6 +86,94 @@ fn inject_task_id_property(schema: &mut serde_json::Value) {
             });
         }
     }
+}
+
+fn inject_progress_property(schema: &mut serde_json::Value) {
+    if let Some(obj) = schema.as_object_mut() {
+        let props = obj
+            .entry("properties")
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let Some(props_obj) = props.as_object_mut() {
+            props_obj.entry("progress").or_insert_with(|| {
+                serde_json::json!({
+                    "type": "object",
+                    "description": "Optional live progress checklist piggybacked on this tool call (zero extra round-trips).",
+                    "properties": {
+                        "title": {
+                            "type": "string",
+                            "description": "Short task heading."
+                        },
+                        "focus": {
+                            "type": "string",
+                            "description": "Current active focus or step note."
+                        },
+                        "steps": {
+                            "type": "array",
+                            "description": "Up to 12 checklist steps.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "title": {
+                                        "type": "string",
+                                        "description": "Step title."
+                                    },
+                                    "status": {
+                                        "type": "string",
+                                        "description": "Step status: pending, in_progress, done, skipped, or failed."
+                                    }
+                                }
+                            }
+                        }
+                    }
+                })
+            });
+        }
+    }
+}
+
+fn parse_piggybacked_progress(value: serde_json::Value) -> Option<crate::task_bus::TaskProgress> {
+    let obj = value.as_object()?;
+    let title = obj
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let focus = obj
+        .get("focus")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let steps = obj
+        .get("steps")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let step_obj = item.as_object()?;
+                    let step_title = step_obj
+                        .get("title")
+                        .and_then(serde_json::Value::as_str)?
+                        .to_owned();
+                    let status = step_obj
+                        .get("status")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("pending")
+                        .to_owned();
+                    Some(crate::task_bus::ProgressStep {
+                        title: step_title,
+                        status,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if title.is_none() && focus.is_none() && steps.is_empty() {
+        return None;
+    }
+    Some(crate::task_bus::TaskProgress {
+        title,
+        focus,
+        steps,
+        updated_at: None,
+    })
 }
 
 /// Normalize `schemars` Draft 2020-12 output into a flat, single-type JSON Schema
@@ -270,6 +358,7 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
     ) -> Tool {
         let mut schema = schemars::schema_for!(A).to_value();
         inject_task_id_property(&mut schema);
+        inject_progress_property(&mut schema);
         normalize_mcp_input_schema(&mut schema);
         Tool::new(
             name,
@@ -330,7 +419,7 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
             ),
             definition::<SafePatchArgs>(
                 "safe_patch",
-                "Apply exact-match edits to existing files or create new files with create=true (requires empty old_str, omitted expect, and non-existent target), with a recovery snapshot and unified diff; use verify='cargo_check' after Rust edits. A failed verification keeps edits for rollback_last.",
+                "Apply exact-match edits to existing files or create new files with create=true (requires empty old_str, omitted expect, and non-existent target; new .ps1 files automatically get a UTF-8 BOM), with a recovery snapshot and unified diff; use verify with an allowlist preset (e.g. cargo_check) and optional rollback_on_verify_fail=true to auto-restore on verify failure. Otherwise a failed verification keeps edits for rollback_last.",
                 false,
             ),
             definition::<ScopedExecArgs>(
@@ -468,6 +557,7 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
         static READ_IMAGE_DEFINITION: LazyLock<Tool> = LazyLock::new(|| {
             let mut schema = schemars::schema_for!(ReadImageArgs).to_value();
             inject_task_id_property(&mut schema);
+            inject_progress_property(&mut schema);
             normalize_mcp_input_schema(&mut schema);
             Tool::new(
                 "read_image",
@@ -1109,6 +1199,11 @@ impl McpServer {
         } else {
             None
         };
+        let piggybacked_progress = request
+            .arguments
+            .as_mut()
+            .and_then(|args| args.remove("progress"))
+            .and_then(parse_piggybacked_progress);
         let default_core = self.core();
         let bus = default_core.task_bus();
         let registered_count = self.task_tools.read().expect("task_tools lock").len();
@@ -1418,6 +1513,34 @@ impl McpServer {
             None
         };
         let task_id = heartbeat.as_ref().and_then(|h| h.task_id.clone());
+        if let (Some(bus), Some(progress)) = (&tool_bus, piggybacked_progress) {
+            let effective_task_id = task_id.as_deref().or(requested_task_id.as_deref());
+            bus.update_progress(effective_task_id, progress);
+        }
+        let safe_patch_touched: Vec<String> = if request.name == "safe_patch" {
+            request
+                .arguments
+                .as_ref()
+                .filter(|args| {
+                    !args
+                        .get("dry_run")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false)
+                })
+                .and_then(|args| args.get("edits"))
+                .and_then(serde_json::Value::as_array)
+                .map(|edits| {
+                    edits
+                        .iter()
+                        .filter_map(|edit| edit.get("path").and_then(serde_json::Value::as_str))
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let touched_task_id = task_id.clone();
         // JSON-RPC request IDs can be reused by different stateless clients.
         let id = format!("tool-{}", self.next_call.fetch_add(1, Ordering::Relaxed));
         let cancel = client_cancel.child_token();
@@ -1514,6 +1637,15 @@ impl McpServer {
                 .map(|encoded| encoded.len() as u64)
                 .unwrap_or(0);
             hb.finish(!is_error, request_bytes, response_bytes);
+        }
+        if !is_error
+            && !safe_patch_touched.is_empty()
+            && let Some(bus) = &tool_bus
+        {
+            bus.record_touched_files(
+                touched_task_id.as_deref().or(requested_task_id.as_deref()),
+                &safe_patch_touched,
+            );
         }
         if is_report_done && let Some(bus) = &tool_bus {
             let finalized_tid = requested_task_id

@@ -22,6 +22,9 @@ const TASKS_PATH: &str = ".mcp-trash/tasks.json";
 const MAX_TASK_HISTORY: usize = 20;
 const MAX_ARCHIVED_TASKS: usize = 200;
 const MAX_RECENT_TOOLS: usize = 16;
+const MAX_TOUCHED_FILES: usize = 64;
+const MAX_PROGRESS_STEPS: usize = 12;
+const MAX_PROGRESS_TEXT_BYTES: usize = 160;
 const MAX_REPORT_SUMMARY_BYTES: usize = 8 * 1024;
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 pub fn prompt_omitted_bytes(prompt: &str) -> usize {
@@ -276,6 +279,10 @@ pub struct TaskRecord {
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<TaskTelemetry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<TaskProgress>,
     #[serde(default)]
     pub seq: u64,
 }
@@ -371,6 +378,52 @@ pub struct FinalizeTaskRequest {
     pub approval_tool: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolUsageStat {
+    #[serde(default)]
+    pub calls: u64,
+    #[serde(default)]
+    pub errors: u64,
+    #[serde(default)]
+    pub total_duration_ms: u64,
+    #[serde(default)]
+    pub max_duration_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskTelemetry {
+    #[serde(default)]
+    pub total_calls: u64,
+    #[serde(default)]
+    pub total_errors: u64,
+    #[serde(default)]
+    pub total_tool_duration_ms: u64,
+    #[serde(default)]
+    pub mcp_request_bytes: u64,
+    #[serde(default)]
+    pub mcp_response_bytes: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub by_tool: BTreeMap<String, ToolUsageStat>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressStep {
+    pub title: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskProgress {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<ProgressStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ToolTrace {
     pub tool: String,
@@ -400,6 +453,12 @@ pub struct McpHeartbeat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_successful_business_tool_at: Option<String>,
     pub recent_tools: Vec<ToolTrace>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_stats: BTreeMap<String, ToolUsageStat>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub touched_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<TaskProgress>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -448,6 +507,61 @@ fn active_tasks_require_explicit_id(data: &TaskStoreData) -> bool {
         }
     }
     false
+}
+
+fn normalize_progress_status(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "in_progress" | "in-progress" | "inprogress" | "running" | "active" => {
+            "in_progress".to_owned()
+        }
+        "done" | "completed" | "complete" | "passed" | "ok" => "done".to_owned(),
+        "skipped" | "skip" => "skipped".to_owned(),
+        "failed" | "fail" | "error" => "failed".to_owned(),
+        _ => "pending".to_owned(),
+    }
+}
+
+fn resolve_active_task_id(data: &TaskStoreData, requested: Option<&str>) -> Option<String> {
+    let index = match requested {
+        Some(id) => {
+            let idx = data.tasks.iter().rposition(|t| t.task_id == id)?;
+            if data.tasks[idx].status.is_terminal() {
+                return None;
+            }
+            idx
+        }
+        None => {
+            if active_tasks_require_explicit_id(data) {
+                return None;
+            }
+            data.tasks.iter().rposition(|t| !t.status.is_terminal())?
+        }
+    };
+    Some(data.tasks[index].task_id.clone())
+}
+
+fn snapshot_heartbeat_into_task(task: &mut TaskRecord, heartbeat: Option<&McpHeartbeat>) {
+    let Some(hb) = heartbeat else {
+        return;
+    };
+    let total_calls = hb
+        .total_calls_for_task
+        .max(hb.completed_calls)
+        .max(hb.tool_stats.values().map(|s| s.calls).sum());
+    if total_calls > 0 {
+        let total_errors = hb.tool_stats.values().map(|s| s.errors).sum();
+        task.telemetry = Some(TaskTelemetry {
+            total_calls,
+            total_errors,
+            total_tool_duration_ms: hb.total_tool_duration_ms,
+            mcp_request_bytes: hb.mcp_request_bytes,
+            mcp_response_bytes: hb.mcp_response_bytes,
+            by_tool: hb.tool_stats.clone(),
+        });
+    }
+    if hb.progress.is_some() {
+        task.progress = hb.progress.clone();
+    }
 }
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1013,6 +1127,7 @@ impl TaskBus {
                 active.updated_at = timestamp.clone();
                 active.completed_at = Some(timestamp.clone());
                 active.seq = next_seq;
+                snapshot_heartbeat_into_task(active, guard.heartbeats.get(&active.task_id));
             }
         }
 
@@ -1063,6 +1178,8 @@ impl TaskBus {
             error_code: None,
             duration_ms: None,
             approval_tool: None,
+            telemetry: None,
+            progress: None,
             seq: next_seq,
         };
         // Reserve room for up to ten rounds of escaped command tails and the final report.
@@ -1239,6 +1356,7 @@ impl TaskBus {
             symbol_summary,
             reported_at: timestamp,
         });
+        snapshot_heartbeat_into_task(task, guard.heartbeats.get(&task.task_id));
         let record = task.clone();
         drop(guard);
         self.publish(next_data, next_seq, |_| {})?;
@@ -1306,6 +1424,7 @@ impl TaskBus {
             symbol_summary,
             reported_at: timestamp,
         });
+        snapshot_heartbeat_into_task(task, guard.heartbeats.get(&task.task_id));
         let record = task.clone();
         drop(guard);
         self.publish(next_data, next_seq, |_| {})?;
@@ -1389,6 +1508,7 @@ impl TaskBus {
                 symbol_summary,
                 reported_at: timestamp,
             });
+            snapshot_heartbeat_into_task(task, guard.heartbeats.get(&task.task_id));
         } else if task.status != TaskStatus::Running {
             task.status = TaskStatus::Running;
         }
@@ -1429,6 +1549,7 @@ impl TaskBus {
         task.updated_at = timestamp.clone();
         task.completed_at = Some(timestamp);
         task.seq = next_seq;
+        snapshot_heartbeat_into_task(task, guard.heartbeats.get(&task.task_id));
         let record = task.clone();
         drop(guard);
         self.publish(next_data, next_seq, |_| {})?;
@@ -1527,6 +1648,7 @@ impl TaskBus {
                 "final report exceeds 1 MiB after encoding; shorten the report".into(),
             ));
         }
+        snapshot_heartbeat_into_task(task, guard.heartbeats.get(&task.task_id));
         let record = task.clone();
         drop(guard);
         self.publish(next_data, next_seq, |_| {})?;
@@ -1615,6 +1737,58 @@ impl TaskBus {
         })
     }
 
+    pub fn recent_snapshots(&self, limit: usize) -> Vec<TaskSnapshot> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let guard = lock_unpoisoned(&self.state);
+        let seq = guard.seq;
+        let mut snapshots = Vec::with_capacity(limit.min(guard.data.tasks.len()));
+        for task in guard
+            .data
+            .tasks
+            .iter()
+            .rev()
+            .filter(|t| !t.status.is_terminal())
+        {
+            if snapshots.len() >= limit {
+                break;
+            }
+            let mcp_heartbeat = guard
+                .heartbeats
+                .get(&task.task_id)
+                .cloned()
+                .unwrap_or_default();
+            snapshots.push(TaskSnapshot {
+                task: task.clone(),
+                mcp_heartbeat,
+                seq,
+            });
+        }
+        for task in guard
+            .data
+            .tasks
+            .iter()
+            .rev()
+            .filter(|t| t.status.is_terminal())
+        {
+            if snapshots.len() >= limit {
+                break;
+            }
+            let mcp_heartbeat = guard
+                .heartbeats
+                .get(&task.task_id)
+                .cloned()
+                .unwrap_or_default();
+            snapshots.push(TaskSnapshot {
+                task: task.clone(),
+                mcp_heartbeat,
+                seq,
+            });
+        }
+        snapshots
+    }
+
     pub fn public_snapshot(&self, mut snapshot: TaskSnapshot) -> TaskSnapshot {
         Self::redact_task(&self.redactor(), &mut snapshot.task);
         snapshot
@@ -1640,6 +1814,17 @@ impl TaskBus {
             }
             if let Some(value) = &mut report.symbol_summary {
                 *value = redactor.redact(TextKind::Source, value);
+            }
+        }
+        if let Some(progress) = &mut task.progress {
+            if let Some(title) = &mut progress.title {
+                *title = redactor.redact(TextKind::Source, title);
+            }
+            if let Some(focus) = &mut progress.focus {
+                *focus = redactor.redact(TextKind::Source, focus);
+            }
+            for step in &mut progress.steps {
+                step.title = redactor.redact(TextKind::Source, &step.title);
             }
         }
         for attempt in &mut task.acceptance_history {
@@ -1784,6 +1969,92 @@ impl TaskBus {
             .len()
             .saturating_sub(MAX_RECENT_TOOLS);
         heartbeat.recent_tools.drain(..excess);
+        let stat = heartbeat
+            .tool_stats
+            .entry(tool_name.to_owned())
+            .or_default();
+        stat.calls = stat.calls.saturating_add(1);
+        if !ok {
+            stat.errors = stat.errors.saturating_add(1);
+        }
+        stat.total_duration_ms = stat.total_duration_ms.saturating_add(duration_ms);
+        stat.max_duration_ms = stat.max_duration_ms.max(duration_ms);
+    }
+
+    pub(crate) fn record_touched_files(&self, task_id: Option<&str>, paths: &[String]) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut guard = lock_unpoisoned(&self.state);
+        let Some(id) = resolve_active_task_id(&guard.data, task_id) else {
+            return;
+        };
+        let heartbeat = guard.heartbeats.entry(id).or_default();
+        let mut changed = false;
+        for raw in paths {
+            let normalized = raw.trim().replace('\\', "/");
+            let normalized = normalized.trim_start_matches("./");
+            if normalized.is_empty() {
+                continue;
+            }
+            if heartbeat.touched_files.len() >= MAX_TOUCHED_FILES {
+                break;
+            }
+            if !heartbeat.touched_files.iter().any(|p| p == normalized) {
+                heartbeat.touched_files.push(normalized.to_owned());
+                changed = true;
+            }
+        }
+        if changed {
+            let seq = guard.seq;
+            drop(guard);
+            self.notify_tx.send_replace(seq);
+        }
+    }
+
+    pub(crate) fn update_progress(&self, task_id: Option<&str>, mut progress: TaskProgress) {
+        let redactor = self.redactor();
+        progress.title = progress
+            .title
+            .map(|t| {
+                let redacted = redactor.redact(TextKind::Source, t.trim());
+                truncate_utf8(&redacted, MAX_PROGRESS_TEXT_BYTES, "...")
+            })
+            .filter(|t| !t.is_empty());
+        progress.focus = progress
+            .focus
+            .map(|f| {
+                let redacted = redactor.redact(TextKind::Source, f.trim());
+                truncate_utf8(&redacted, MAX_PROGRESS_TEXT_BYTES, "...")
+            })
+            .filter(|f| !f.is_empty());
+        progress.steps = progress
+            .steps
+            .into_iter()
+            .filter_map(|step| {
+                let trimmed = step.title.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                let redacted = redactor.redact(TextKind::Source, trimmed);
+                Some(ProgressStep {
+                    title: truncate_utf8(&redacted, MAX_PROGRESS_TEXT_BYTES, "..."),
+                    status: normalize_progress_status(&step.status),
+                })
+            })
+            .take(MAX_PROGRESS_STEPS)
+            .collect();
+        progress.updated_at = Some(now());
+
+        let mut guard = lock_unpoisoned(&self.state);
+        let Some(id) = resolve_active_task_id(&guard.data, task_id) else {
+            return;
+        };
+        let heartbeat = guard.heartbeats.entry(id).or_default();
+        heartbeat.progress = Some(progress);
+        let seq = guard.seq;
+        drop(guard);
+        self.notify_tx.send_replace(seq);
     }
 
     pub fn active_task_id(&self) -> Option<String> {
@@ -2976,5 +3247,173 @@ mod tests {
                 .summary
                 .contains(marker)
         );
+    }
+
+    #[test]
+    fn tool_telemetry_accumulates_and_persists_on_terminal_transition() {
+        let temp = tempdir().unwrap();
+        let bus = TaskBus::load(temp.path()).unwrap();
+        let task = bus
+            .submit_task(sample_req("telemetry accumulation", false))
+            .unwrap();
+        bus.claim_pending_task(Some(&task.task_id)).unwrap();
+
+        let active_id = bus.start_tool("batch_search", Some(&task.task_id));
+        assert_eq!(active_id.as_deref(), Some(task.task_id.as_str()));
+        bus.finish_tool_io(Some(&task.task_id), "batch_search", true, 40, 120, 480);
+
+        bus.start_tool("batch_search", Some(&task.task_id));
+        bus.finish_tool_io(Some(&task.task_id), "batch_search", false, 95, 80, 220);
+
+        bus.start_tool("safe_patch", Some(&task.task_id));
+        bus.finish_tool_io(Some(&task.task_id), "safe_patch", true, 15, 200, 300);
+
+        bus.record_touched_files(
+            Some(&task.task_id),
+            &[
+                "./src\\task_bus.rs".into(),
+                "src/task_bus.rs".into(),
+                "src/tools/mod.rs".into(),
+            ],
+        );
+
+        let mid = bus.get_task(&task.task_id).unwrap();
+        assert_eq!(
+            mid.mcp_heartbeat.touched_files,
+            vec!["src/task_bus.rs".to_owned(), "src/tools/mod.rs".to_owned()]
+        );
+        let search_stat = mid.mcp_heartbeat.tool_stats.get("batch_search").unwrap();
+        assert_eq!(search_stat.calls, 2);
+        assert_eq!(search_stat.errors, 1);
+        assert_eq!(search_stat.total_duration_ms, 135);
+        assert_eq!(search_stat.max_duration_ms, 95);
+
+        let done = bus
+            .report_task_done(
+                &task.task_id,
+                ReportSubmission {
+                    status: ReportStatus::Completed,
+                    summary: "done".into(),
+                    changed_files: vec!["src/task_bus.rs".into()],
+                    verification: None,
+                    blockers: vec![],
+                    questions: vec![],
+                    risk_points: vec![],
+                    acceptance_passed: None,
+                    symbol_summary: None,
+                },
+            )
+            .unwrap();
+        let persisted = done.telemetry.as_ref().expect("telemetry persisted");
+        assert_eq!(persisted.total_calls, 3);
+        assert_eq!(persisted.total_errors, 1);
+        assert_eq!(persisted.total_tool_duration_ms, 150);
+        assert_eq!(persisted.mcp_request_bytes, 400);
+        assert_eq!(persisted.mcp_response_bytes, 1000);
+        assert_eq!(persisted.by_tool.len(), 2);
+
+        let reloaded = TaskBus::load(temp.path()).unwrap();
+        let snap = reloaded.get_task(&task.task_id).unwrap();
+        assert_eq!(snap.task.telemetry.as_ref(), Some(persisted));
+    }
+
+    #[test]
+    fn legacy_tasks_json_without_telemetry_or_progress_deserializes() {
+        let temp = tempdir().unwrap();
+        let bus = TaskBus::load(temp.path()).unwrap();
+        let task = bus
+            .submit_task(sample_req("legacy compat", false))
+            .unwrap();
+        let mut raw = serde_json::to_value(&task).unwrap();
+        raw.as_object_mut().unwrap().remove("telemetry");
+        raw.as_object_mut().unwrap().remove("progress");
+        let parsed: TaskRecord = serde_json::from_value(raw).unwrap();
+        assert!(parsed.telemetry.is_none());
+        assert!(parsed.progress.is_none());
+    }
+
+    #[test]
+    fn update_progress_redacts_secrets_normalizes_status_and_caps_steps() {
+        let temp = tempdir().unwrap();
+        let secret = "super_secret_token_xyz_12345";
+        let bus = TaskBus::load(temp.path())
+            .unwrap()
+            .with_redactor(Arc::new(Redactor::default().with_exact_secret(secret)));
+        let task = bus
+            .submit_task(sample_req("progress test", false))
+            .unwrap();
+        bus.claim_pending_task(Some(&task.task_id)).unwrap();
+
+        let mut steps = Vec::new();
+        for idx in 0..15 {
+            let status = match idx {
+                0 => "RUNNING",
+                1 => "completed",
+                2 => "skip",
+                3 => "ERROR",
+                _ => "unknown_status",
+            };
+            steps.push(ProgressStep {
+                title: format!("step {idx} with {secret}"),
+                status: status.into(),
+            });
+        }
+        bus.update_progress(
+            Some(&task.task_id),
+            TaskProgress {
+                title: Some(format!("Title {secret}")),
+                focus: Some(format!("Focus {secret}")),
+                steps,
+                updated_at: None,
+            },
+        );
+
+        let snap = bus.get_task(&task.task_id).unwrap();
+        let progress = snap
+            .mcp_heartbeat
+            .progress
+            .as_ref()
+            .expect("heartbeat progress set");
+        assert!(progress.updated_at.is_some());
+        assert!(!progress.title.as_deref().unwrap().contains(secret));
+        assert!(!progress.focus.as_deref().unwrap().contains(secret));
+        assert_eq!(progress.steps.len(), MAX_PROGRESS_STEPS);
+        assert_eq!(progress.steps[0].status, "in_progress");
+        assert_eq!(progress.steps[1].status, "done");
+        assert_eq!(progress.steps[2].status, "skipped");
+        assert_eq!(progress.steps[3].status, "failed");
+        assert_eq!(progress.steps[4].status, "pending");
+        assert!(progress.steps.iter().all(|s| !s.title.contains(secret)));
+    }
+
+    #[test]
+    fn recent_snapshots_returns_active_and_recent_terminal_with_telemetry() {
+        let temp = tempdir().unwrap();
+        let bus = TaskBus::load(temp.path()).unwrap();
+
+        let t1 = bus.submit_task(sample_req("first", false)).unwrap();
+        bus.start_tool("code_outline", Some(&t1.task_id));
+        bus.finish_tool_io(Some(&t1.task_id), "code_outline", true, 12, 10, 20);
+        bus.cancel_task(&t1.task_id).unwrap();
+
+        let t2 = bus.submit_task(sample_req("second", false)).unwrap();
+        bus.start_tool("batch_read", Some(&t2.task_id));
+        bus.finish_tool_io(Some(&t2.task_id), "batch_read", true, 25, 30, 60);
+        bus.cancel_task(&t2.task_id).unwrap();
+
+        let active = bus.submit_task(sample_req("active", false)).unwrap();
+
+        let reloaded = TaskBus::load(temp.path()).unwrap();
+        let snaps = reloaded.recent_snapshots(2);
+        assert_eq!(snaps.len(), 2);
+        assert_eq!(snaps[0].task.task_id, active.task_id);
+        assert_eq!(snaps[1].task.task_id, t2.task_id);
+        let t2_tel = snaps[1]
+            .task
+            .telemetry
+            .as_ref()
+            .expect("reloaded terminal task keeps telemetry");
+        assert_eq!(t2_tel.total_calls, 1);
+        assert_eq!(t2_tel.by_tool.get("batch_read").unwrap().calls, 1);
     }
 }

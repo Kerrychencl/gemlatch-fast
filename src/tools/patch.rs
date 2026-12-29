@@ -171,6 +171,38 @@ impl AgentTools {
             }
         }
         let guidance = match (&snapshot_id, verify_failed) {
+            (Some(id), true) if args.rollback_on_verify_fail => {
+                if let Err(error) = self.ledger.lock().map_err(poisoned)?.record_edits(&[], id) {
+                    suffix.push_str(&format!(
+                        "[LEDGER ERROR] auto-rollback pre-invalidation not saved: {error}\n"
+                    ));
+                }
+                match self.snapshots.restore_snapshot_detailed(Some(id)) {
+                    Ok(report) if report.status == "restored" => {
+                        let mut note = format!(
+                            "\n[AUTO-ROLLED BACK] verification failed; restored snapshot {id}\n"
+                        );
+                        if let Err(error) = self
+                            .ledger
+                            .lock()
+                            .map_err(poisoned)?
+                            .record_rollback(id)
+                        {
+                            note.push_str(&format!(
+                                "[LEDGER ERROR] files restored, state not saved: {error}\n"
+                            ));
+                        }
+                        note
+                    }
+                    Ok(report) => format!(
+                        "\n[AUTO-ROLLBACK FAILED] verification failed; restore snapshot {id} ended with status {}\n",
+                        report.status
+                    ),
+                    Err(error) => format!(
+                        "\n[AUTO-ROLLBACK FAILED] verification failed; restore snapshot {id} failed: {error}\n"
+                    ),
+                }
+            }
             (Some(id), true) => format!(
                 "\n[files kept; use rollback_last with snapshot_id={id} to restore this patch]\n"
             ),
@@ -423,12 +455,21 @@ impl AgentTools {
                     "{relative}: file already staged for creation"
                 )));
             }
+            let is_ps1 = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ps1"));
+            let updated = if is_ps1 && !edit.new_str.starts_with('\u{feff}') {
+                format!("\u{feff}{}", edit.new_str)
+            } else {
+                edit.new_str
+            };
             let index = files.len();
             files.push(PreparedFile {
                 path: path.clone(),
                 relative,
                 original: String::new(),
-                updated: edit.new_str,
+                updated,
                 permissions: None,
                 existed: false,
             });

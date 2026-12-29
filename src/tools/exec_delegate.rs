@@ -66,7 +66,7 @@ impl AgentTools {
         }
         if task.require_task_id {
             protocol_parts.push(format!(
-                "SWARM MODE: Pass task_id=\"{}\" in EVERY tool call (workspace_snapshot, code_outline, code_search, batch_read, git_diff, safe_patch, scoped_exec, shell_exec, rollback_last, read_image, report_task_done). Calls missing or mismatching task_id are rejected.",
+                "SWARM MODE: Pass task_id=\"{}\" in EVERY tool call (workspace_snapshot, code_outline, code_search, batch_search, batch_read, git_diff, run_checks, safe_patch, scoped_exec, shell_exec, shell_task, rollback_last, read_image, report_task_done). Calls missing or mismatching task_id are rejected.",
                 task.task_id
             ));
         }

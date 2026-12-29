@@ -632,6 +632,7 @@ pub(super) fn app_with_max_mcp_body(
             }),
         )
         .merge(super::managed::routes())
+        .merge(super::ui::routes())
         .with_state(local_state)
         .route_layer(middleware::from_fn(local_only));
     Router::new()
