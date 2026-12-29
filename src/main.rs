@@ -25,11 +25,11 @@ mod cli;
 mod managed;
 #[path = "main/server.rs"]
 mod server;
-#[path = "main/ui.rs"]
-mod ui;
 #[cfg(test)]
 #[path = "main/tests.rs"]
 mod tests;
+#[path = "main/ui.rs"]
+mod ui;
 
 use auth::*;
 use cli::*;

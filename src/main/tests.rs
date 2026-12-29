@@ -1157,7 +1157,9 @@ async fn local_ui_endpoints_are_read_only_loopback_only_and_never_leak_secret_ke
     .await;
     assert!(ui_resp.starts_with("HTTP/1.1 200"), "ui_resp: {ui_resp}");
     assert!(
-        ui_resp.to_ascii_lowercase().contains("content-type: text/html"),
+        ui_resp
+            .to_ascii_lowercase()
+            .contains("content-type: text/html"),
         "expected text/html header: {ui_resp}"
     );
     assert!(ui_resp.contains("/ui/state"), "missing /ui/state");

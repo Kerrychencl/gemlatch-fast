@@ -182,11 +182,8 @@ impl AgentTools {
                         let mut note = format!(
                             "\n[AUTO-ROLLED BACK] verification failed; restored snapshot {id}\n"
                         );
-                        if let Err(error) = self
-                            .ledger
-                            .lock()
-                            .map_err(poisoned)?
-                            .record_rollback(id)
+                        if let Err(error) =
+                            self.ledger.lock().map_err(poisoned)?.record_rollback(id)
                         {
                             note.push_str(&format!(
                                 "[LEDGER ERROR] files restored, state not saved: {error}\n"

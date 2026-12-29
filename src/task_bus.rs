@@ -1091,7 +1091,6 @@ impl TaskBus {
         let mut next_data = guard.data.clone();
         let timestamp = now();
         let mut next_seq = guard.seq;
-        drop(guard);
 
         let active_count = next_data
             .tasks
@@ -1130,6 +1129,7 @@ impl TaskBus {
                 snapshot_heartbeat_into_task(active, guard.heartbeats.get(&active.task_id));
             }
         }
+        drop(guard);
 
         next_seq = next_seq.saturating_add(1);
         let (safe_prompt, prompt_redactions) = self
@@ -3321,9 +3321,7 @@ mod tests {
     fn legacy_tasks_json_without_telemetry_or_progress_deserializes() {
         let temp = tempdir().unwrap();
         let bus = TaskBus::load(temp.path()).unwrap();
-        let task = bus
-            .submit_task(sample_req("legacy compat", false))
-            .unwrap();
+        let task = bus.submit_task(sample_req("legacy compat", false)).unwrap();
         let mut raw = serde_json::to_value(&task).unwrap();
         raw.as_object_mut().unwrap().remove("telemetry");
         raw.as_object_mut().unwrap().remove("progress");
@@ -3339,9 +3337,7 @@ mod tests {
         let bus = TaskBus::load(temp.path())
             .unwrap()
             .with_redactor(Arc::new(Redactor::default().with_exact_secret(secret)));
-        let task = bus
-            .submit_task(sample_req("progress test", false))
-            .unwrap();
+        let task = bus.submit_task(sample_req("progress test", false)).unwrap();
         bus.claim_pending_task(Some(&task.task_id)).unwrap();
 
         let mut steps = Vec::new();
