@@ -2475,4 +2475,83 @@ mod mcp_tests {
         let bad_wire = serde_json::to_value(ServerResult::from(bad_res)).unwrap();
         assert_ne!(bad_wire["isError"], true, "{bad_wire}");
     }
+
+    #[tokio::test]
+    async fn host_calls_and_auto_rolled_back_patches_do_not_pollute_worker_tracking() {
+        use crate::local_request::RequestRole;
+
+        let (dir, server, bus) = delegate_server();
+        let target = dir.path().join("root").join("note.txt");
+        fs::write(&target, "original\n").unwrap();
+
+        let submitted = bus
+            .submit_task(
+                serde_json::from_value::<SubmitTaskRequest>(serde_json::json!({
+                    "prompt": "Check tracking hygiene"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        bus.claim_pending_task(Some(&submitted.task_id)).unwrap();
+
+        // 1. LocalHost call with progress and safe_patch must not attribute to the active worker.
+        let mut host_args = serde_json::Map::new();
+        host_args.insert(
+            "progress".into(),
+            serde_json::json!({ "title": "Host action", "focus": "Host read" }),
+        );
+        let _ = server
+            .guarded_call_as(
+                CallToolRequestParams::new("workspace_snapshot").with_arguments(host_args),
+                CancellationToken::new(),
+                RequestRole::LocalHost,
+            )
+            .await
+            .unwrap();
+
+        let snap_after_host = bus.get_task(&submitted.task_id).unwrap();
+        assert!(snap_after_host.mcp_heartbeat.progress.is_none());
+        assert!(snap_after_host.mcp_heartbeat.touched_files.is_empty());
+
+        // 2. Worker safe_patch that fails verify and auto-rolls back must not record touched_files.
+        let mut rollback_args = serde_json::Map::new();
+        rollback_args.insert(
+            "task_id".into(),
+            serde_json::Value::String(submitted.task_id.clone()),
+        );
+        rollback_args.insert(
+            "edits".into(),
+            serde_json::json!([{
+                "path": "note.txt",
+                "old_str": "original",
+                "new_str": "mutated"
+            }]),
+        );
+        rollback_args.insert("verify".into(), serde_json::json!("cargo_check"));
+        rollback_args.insert("rollback_on_verify_fail".into(), serde_json::json!(true));
+        let rollback_res = server
+            .guarded_call_as(
+                CallToolRequestParams::new("safe_patch").with_arguments(rollback_args),
+                CancellationToken::new(),
+                RequestRole::Worker,
+            )
+            .await
+            .unwrap();
+        let rollback_wire = serde_json::to_value(ServerResult::from(rollback_res)).unwrap();
+        assert!(
+            rollback_wire["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("[AUTO-ROLLED BACK]"),
+            "{rollback_wire}"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original\n");
+
+        let snap_after_rb = bus.get_task(&submitted.task_id).unwrap();
+        assert!(
+            snap_after_rb.mcp_heartbeat.touched_files.is_empty(),
+            "auto-rolled back file must not remain in touched_files: {:?}",
+            snap_after_rb.mcp_heartbeat.touched_files
+        );
+    }
 }
