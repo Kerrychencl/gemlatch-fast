@@ -883,7 +883,6 @@ tbody th { font-weight: 600; }
   </div>
   <nav class="tabs-bar" role="tablist" aria-label="監控檢視切換">
     <button type="button" id="tab-desk" class="tab-btn" role="tab" aria-selected="true" data-tab="desk">工作台<span id="desk-count" class="tab-count is-live" hidden>0</span></button>
-    <button type="button" id="tab-tools" class="tab-btn" role="tab" aria-selected="false" data-tab="tools">工具統計</button>
     <button type="button" id="tab-history" class="tab-btn" role="tab" aria-selected="false" data-tab="history">歷史紀錄<span id="hist-tab-count" class="tab-count" hidden>0</span></button>
   </nav>
 </header>
@@ -930,18 +929,6 @@ tbody th { font-weight: 600; }
 
       <section class="card">
         <div class="card-head">
-          <h2>近期任務紀錄</h2>
-          <button type="button" id="btn-all-history" class="link-btn">檢視全部歷史</button>
-        </div>
-        <div id="recent-history"><p class="empty">尚無歷史任務。</p></div>
-      </section>
-    </div>
-  </div>
-
-  <div id="panel-tools" role="tabpanel" aria-labelledby="tab-tools" hidden="until-found">
-    <div class="tab-body">
-      <section class="card">
-        <div class="card-head">
           <h2>工具加速與耗時明細</h2>
           <span id="tool-summary-meta" class="meta tnum">-</span>
         </div>
@@ -959,6 +946,14 @@ tbody th { font-weight: 600; }
             <tbody id="tool-rows"><tr><td colspan="5" class="empty">尚無工具呼叫紀錄。</td></tr></tbody>
           </table>
         </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>近期任務紀錄</h2>
+          <button type="button" id="btn-all-history" class="link-btn">檢視全部歷史</button>
+        </div>
+        <div id="recent-history"><p class="empty">尚無歷史任務。</p></div>
       </section>
     </div>
   </div>
@@ -1069,7 +1064,6 @@ tbody th { font-weight: 600; }
   const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
   const panels = {
     desk: document.getElementById("panel-desk"),
-    tools: document.getElementById("panel-tools"),
     history: document.getElementById("panel-history")
   };
   const selectTab = (name, focusTab) => {

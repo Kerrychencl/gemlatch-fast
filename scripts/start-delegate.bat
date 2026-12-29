@@ -74,7 +74,7 @@ echo 启动成功后，Worker 私密 MCP URL 会写入 .runtime\current-mcp-url.
 echo Optional: pass -EnableWebLead to enable Web Lead mode; Lead URL is saved to .runtime\current-lead-mcp-url.txt.
 echo.
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start.ps1" -Workspace "%WORKSPACE%" -EnableDelegate %*
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start.ps1" -Workspace "%WORKSPACE%" -EnableDelegate -NoOpenUi %*
 set "RC=%ERRORLEVEL%"
 
 echo.
@@ -84,8 +84,8 @@ if not "%RC%"=="0" (
     echo [完成] 模式二网关已启动。
     if exist "%~dp0scripts\start-chrome.ps1" (
         echo.
-        echo 正在检测并拉起调试版 Chrome ^(9222^)...
-        powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start-chrome.ps1"
+        echo 正在检测并拉起调试版 Chrome ^(9222^) 与本机监控页...
+        powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start-chrome.ps1" -UiUrl "http://127.0.0.1:3006/ui"
         if errorlevel 1 (
             echo [提示] 未能自动拉起调试版 Chrome，请手动运行 .\scripts\start-chrome.ps1 -ChromePath "<chrome.exe路径>"
         )

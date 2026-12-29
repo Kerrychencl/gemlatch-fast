@@ -30,7 +30,9 @@ param(
     # Maximum global concurrent delegate workers (1..8).
     [ValidateRange(1, 8)]
     [int]$MaxGlobalWorkers = 4,
-    # Skip auto-opening the local /ui monitor page in the default browser.
+    # Dedicated debug Chrome CDP port (used to open /ui inside the task Chrome when running).
+    [int]$CdpPort = 9222,
+    # Skip auto-opening the local /ui monitor page in a browser.
     [switch]$NoOpenUi
 )
 
@@ -509,10 +511,32 @@ try {
     $uiUrl = "http://127.0.0.1:$Port/ui"
     Write-Host "Local Monitor UI: $uiUrl" -ForegroundColor Cyan
     if (-not $NoOpenUi -and -not $RedactUrl -and [string]::IsNullOrWhiteSpace($env:CI)) {
+        $openedInCdp = $false
         try {
-            Start-Process $uiUrl -ErrorAction Stop
-        } catch {
-            Write-Warning "Could not auto-open the monitor page. Open $uiUrl manually."
+            $tabs = Invoke-RestMethod -Uri "http://127.0.0.1:$CdpPort/json/list" -TimeoutSec 1 -Proxy $null
+            $normalized = $uiUrl.TrimEnd('/')
+            $hit = @($tabs | Where-Object {
+                $_.type -eq 'page' -and -not [string]::IsNullOrWhiteSpace([string]$_.url) -and
+                ([string]$_.url).TrimEnd('/') -ieq $normalized
+            })
+            if ($hit.Count -gt 0) {
+                $openedInCdp = $true
+            } else {
+                try {
+                    Invoke-RestMethod -Method Put -Uri "http://127.0.0.1:$CdpPort/json/new?$uiUrl" -TimeoutSec 2 -Proxy $null | Out-Null
+                    $openedInCdp = $true
+                } catch {
+                    Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:$CdpPort/json/new?$uiUrl" -TimeoutSec 2 -Proxy $null | Out-Null
+                    $openedInCdp = $true
+                }
+            }
+        } catch { }
+        if (-not $openedInCdp) {
+            try {
+                Start-Process $uiUrl -ErrorAction Stop
+            } catch {
+                Write-Warning "Could not auto-open the monitor page. Open $uiUrl manually."
+            }
         }
     }
     if ($resolvedTunnel -eq 'cloudflared') { Write-Host 'Quick Tunnel URLs change after restart; use -Tunnel ngrok or a Cloudflare Named Tunnel for a fixed URL.' } elseif ($null -eq $ngrokSpec) { Write-Host 'Tip: free ngrok accounts include 1 permanent static domain. Pass -NgrokDomain <your-domain> once to save it to .runtime\ngrok-domain.txt so restarts reuse the same URL without updating Gemini Web.' }
