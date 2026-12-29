@@ -131,6 +131,46 @@ fn inject_progress_property(schema: &mut serde_json::Value) {
     }
 }
 
+fn applied_safe_patch_paths(requested: &[String], response_text: &str) -> Vec<String> {
+    if requested.is_empty()
+        || response_text.starts_with("[NO CHANGES]")
+        || response_text.starts_with("[ERROR]")
+        || response_text.contains("\n[AUTO-ROLLED BACK]")
+    {
+        return Vec::new();
+    }
+    let skipped_lines: Vec<&str> = response_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("[SKIPPED EDIT] "))
+        .map(|rest| rest.strip_prefix("[CONFLICT] ").unwrap_or(rest))
+        .collect();
+    if skipped_lines.is_empty() {
+        return requested.to_vec();
+    }
+    let diff_paths: Vec<&str> = response_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("+++ "))
+        .map(|rest| rest.strip_prefix("b/").unwrap_or(rest).trim())
+        .collect();
+    requested
+        .iter()
+        .filter(|raw| {
+            let norm = raw.trim().replace('\\', "/");
+            let norm = norm.trim_start_matches("./");
+            let was_skipped = skipped_lines.iter().any(|entry| {
+                entry
+                    .strip_prefix(norm)
+                    .is_some_and(|rest| rest.starts_with(':'))
+            });
+            if !was_skipped {
+                return true;
+            }
+            diff_paths.contains(&norm)
+        })
+        .cloned()
+        .collect()
+}
+
 fn parse_piggybacked_progress(value: serde_json::Value) -> Option<crate::task_bus::TaskProgress> {
     let obj = value.as_object()?;
     let title = obj
@@ -1513,9 +1553,11 @@ impl McpServer {
             None
         };
         let task_id = heartbeat.as_ref().and_then(|h| h.task_id.clone());
-        if let (Some(bus), Some(progress)) = (&tool_bus, piggybacked_progress) {
-            let effective_task_id = task_id.as_deref().or(requested_task_id.as_deref());
-            bus.update_progress(effective_task_id, progress);
+        if !skip_heartbeat
+            && let (Some(bus), Some(progress)) = (&tool_bus, piggybacked_progress)
+            && let Some(effective_task_id) = task_id.as_deref()
+        {
+            bus.update_progress(Some(effective_task_id), progress);
         }
         let safe_patch_touched: Vec<String> = if request.name == "safe_patch" {
             request
@@ -1638,14 +1680,22 @@ impl McpServer {
                 .unwrap_or(0);
             hb.finish(!is_error, request_bytes, response_bytes);
         }
-        if !is_error
+        if !skip_heartbeat
+            && !is_error
             && !safe_patch_touched.is_empty()
             && let Some(bus) = &tool_bus
+            && let Some(tid) = touched_task_id.as_deref()
         {
-            bus.record_touched_files(
-                touched_task_id.as_deref().or(requested_task_id.as_deref()),
-                &safe_patch_touched,
-            );
+            let response_text = call_result
+                .content
+                .first()
+                .and_then(|block| block.as_text())
+                .map(|text| text.text.as_str())
+                .unwrap_or("");
+            let applied = applied_safe_patch_paths(&safe_patch_touched, response_text);
+            if !applied.is_empty() {
+                bus.record_touched_files(Some(tid), &applied);
+            }
         }
         if is_report_done && let Some(bus) = &tool_bus {
             let finalized_tid = requested_task_id

@@ -8,7 +8,7 @@ use axum::{Json, Router};
 use gemlatch::clock::{DateTime, Utc};
 use gemlatch::guard::truncate_utf8;
 use gemlatch::sandbox::strip_verbatim_prefix;
-use gemlatch::task_bus::{McpHeartbeat, TaskSnapshot, TaskStatus, TaskTelemetry, ToolUsageStat};
+use gemlatch::task_bus::{TaskSnapshot, TaskStatus, TaskTelemetry, ToolUsageStat};
 use serde_json::{Value, json};
 
 use super::server::LocalAppState;
@@ -202,33 +202,16 @@ fn merge_touched_files(snap: &TaskSnapshot) -> Vec<String> {
     merged
 }
 
-fn heartbeat_telemetry(hb: &McpHeartbeat) -> Option<TaskTelemetry> {
-    let total_calls = hb
-        .total_calls_for_task
-        .max(hb.completed_calls)
-        .max(hb.tool_stats.values().map(|s| s.calls).sum());
-    if total_calls == 0 {
-        return None;
-    }
-    let total_errors = hb.tool_stats.values().map(|s| s.errors).sum();
-    Some(TaskTelemetry {
-        total_calls,
-        total_errors,
-        total_tool_duration_ms: hb.total_tool_duration_ms,
-        mcp_request_bytes: hb.mcp_request_bytes,
-        mcp_response_bytes: hb.mcp_response_bytes,
-        by_tool: hb.tool_stats.clone(),
-    })
-}
-
 fn resolve_telemetry(snap: &TaskSnapshot) -> Option<TaskTelemetry> {
     if snap.task.status.is_terminal() {
         snap.task
             .telemetry
             .clone()
-            .or_else(|| heartbeat_telemetry(&snap.mcp_heartbeat))
+            .or_else(|| snap.mcp_heartbeat.telemetry_snapshot())
     } else {
-        heartbeat_telemetry(&snap.mcp_heartbeat).or_else(|| snap.task.telemetry.clone())
+        snap.mcp_heartbeat
+            .telemetry_snapshot()
+            .or_else(|| snap.task.telemetry.clone())
     }
 }
 
