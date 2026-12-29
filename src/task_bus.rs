@@ -3448,7 +3448,9 @@ mod tests {
     fn partial_progress_update_preserves_existing_title_and_steps_and_ignores_blank() {
         let temp = tempdir().unwrap();
         let bus = TaskBus::load(temp.path()).unwrap();
-        let task = bus.submit_task(sample_req("merge progress", false)).unwrap();
+        let task = bus
+            .submit_task(sample_req("merge progress", false))
+            .unwrap();
         bus.claim_pending_task(Some(&task.task_id)).unwrap();
 
         bus.update_progress(
