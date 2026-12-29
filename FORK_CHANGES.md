@@ -12,7 +12,7 @@
 - **個人分叉倉庫**：`https://github.com/Kerrychencl/gemlatch-fast`
 - **上游原始倉庫**：`https://github.com/DicSeek/gemlatch`
 - **目前對齊的上游基準版本**：`v0.8.3`（`9587a7c`，已包含上游 PR #58、#60、#61、#62、#63、#64、#65、#68、#69 修復：含 Worker Schema 精簡與傳輸量減半、Neon `Connecting` 卡頓自動自救、統一脫敏 DOM 錯誤日誌 `errors.jsonl`、Lexical 新版輸入框 `@應用名` 辨識與訪客頁登入檢查修正）
-- **核心合併版本**：個人分叉 PR #2–#13（涵蓋兩波功能整合、實戰穩定度修補、品質審查加固、三批全倉體檢優化、單路超時寫檔攔截、上游 `v0.8.3` 同步，以及工具遙測、本機 `/ui` 即時進度面板與改檔自動化強化）
+- **核心合併版本**：個人分叉 PR #2–#14（涵蓋兩波功能整合、實戰穩定度修補、品質審查加固、三批全倉體檢優化、單路超時寫檔攔截、上游 `v0.8.3` 同步，以及工具遙測、本機 `/ui` 即時進度面板、改檔自動化強化與審查修補）
 - **外部依賴變動**：**0 個新增第三方套件**，並主動精簡移除 **14 個**不再需要的套件（完全純 Rust 實作，零額外執行環境依賴）
 
 ---
@@ -63,7 +63,7 @@
 | `tokio` 依賴瘦身與搜尋提早截斷優化（PR #9） | 將 `tokio` 從全開（`full`）收斂為實際使用的 10 項功能，再於 `Cargo.lock` 移除 `parking_lot` 等 5 個無用套件；同時優化搜尋核心達上限即停掃、上下文改用零複製切片並依回應容量限制單檔展開量。 | `Cargo.toml`、`Cargo.lock`、`src/tools/batch_search.rs`、`src/tools/read.rs`、`FORK_CHANGES.md` |
 | 單路超時／取消後孤兒寫檔硬攔截（PR #10） | 修補單路委派進入超時（`TimedOut`）、取消（`Cancelled`）或限流（`RateLimited`）終態後，網頁端後續改檔仍被放行的漏洞：不論呼叫端是否附帶任務編號，一律由閘道直接攔截寫入與執行型工具，直到新任務啟動為止（不影響唯讀檢視與正常結案後的手動操作）。 | `src/task_bus.rs`、`src/tools/mod.rs`、`src/tools/tests.rs`、`FORK_CHANGES.md` |
 
-### 第六波：工具遙測、本機即時進度面板與改檔體驗強化（PR #13）
+### 第六波：工具遙測、本機即時進度面板與改檔體驗強化（PR #13–PR #14）
 
 | 項目 | 個人版新增與強化內容 | 涉及檔案（新建標註 `[新增]`） |
 |---|---|---|
@@ -71,6 +71,7 @@
 | 零開銷工具遙測與順路夾帶進度 | 擴充 `McpHeartbeat` 與 `TaskRecord`，於本機記憶體零開銷累加每個工具的呼叫次數、錯誤數、平均與最慢耗時，任務終結自動持久化至 `tasks.json`（完全向下相容舊檔）；並支援在既有 Worker 工具參數中順路夾帶可選 `progress` 步驟清單（脫敏、12 步上限、格式畸形靜默略過絕不影響工具執行）與即時追蹤改動檔案清單。 | `src/task_bus.rs`、`src/tools/mod.rs`、`src/tools/tests.rs` |
 | 本機唯讀即時進度與儀表板（`/ui`） | 新增零外部依賴的純本機唯讀監控面板（`GET /ui` 與 `GET /ui/state`），嚴格置於 `local_only` 防護下（公網 `ngrok` 轉發與非本機 `Host` 回 `403`、`POST` 回 `405`）；每 2 秒更新被動五階段進度條、已耗時／靜止警示、AI 順路步驟打勾清單、即時改動檔、高速工具佔比與歷史任務耗時明細。 | `src/main/ui.rs` `[新增]`、`src/main.rs`、`src/main/server.rs`、`src/main/tests.rs` |
 | 改檔驗收失敗自動還原與 `.ps1` 自動 BOM | 為 `safe_patch` 新增可選 `rollback_on_verify_fail` 開關（預設 `false` 保持相容），驗收失敗時在鎖內自動還原快照並記錄帳本；以 `create=true` 新建 `.ps1` 腳本時自動補上 UTF-8 BOM 防亂碼（不影響既有檔案與 `.bat`/`.cmd`）。 | `src/tools/args.rs`、`src/tools/patch.rs`、`src/tools/tests.rs`、`tests/patch_engine.rs` |
+| 進度、脫敏、改檔追蹤與遙測一致性修補（PR #14） | 針對第六波品質審查補齊 7 項邊界加固：部分更新 `progress` 時合併保留既有標題與步驟（忽略空白進度）；即時改動檔與進度清單於寫入與回傳雙階段統一脫敏（涵蓋金鑰輪替）；將進度與改檔追蹤收斂至實際 Worker 任務避免被本機／主控呼叫污染；改檔追蹤僅納入實際寫入的檔案（排除無變更、自動還原與跳過項）；遙測總呼叫次數與各工具加總嚴格對齊；移除不變序號的冗餘廣播並共用遙測快照組裝。 | `src/task_bus.rs`、`src/main/ui.rs`、`src/tools/mod.rs`、`src/tools/tests.rs` |
 
 ### 共用接口與個人雲端打包設定
 
@@ -79,6 +80,7 @@
   - `FORK_CHANGES.md` `[新增]`：本修改紀錄檔。
   - `.github/workflows/build-windows.yml` `[新增]`：獨立的手動觸發 Windows 正式版編譯腳本（不改動原版 `release.yml`，避免日後合併上游衝突）。
   - `.github/workflows/refresh-lockfile.yml` `[新增]`：手動觸發的雲端唯讀工作流，於 `ubuntu-latest` 執行 `cargo metadata` 與 `cargo check --locked` 精準重算 `Cargo.lock`（不升級無關套件版本）。
+  - `.github/workflows/ci.yml`：新增 `workflow_dispatch` 手動觸發，讓任何推送上去的開發分支無需先開 PR 即可執行全套 8 項雲端檢查。
   - `.github/workflows/quality.yml`：移除個人環境不使用的 `macos-latest` 雲端測試，僅保留 `windows-latest`、`ubuntu-latest` 與格式／相容性／依賴檢查，避免免費蘋果機台排隊造成誤判紅叉。
 
 ---
