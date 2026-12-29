@@ -512,25 +512,13 @@ try {
     Write-Host "Local Monitor UI: $uiUrl" -ForegroundColor Cyan
     if (-not $NoOpenUi -and -not $RedactUrl -and [string]::IsNullOrWhiteSpace($env:CI)) {
         $openedInCdp = $false
-        try {
-            $tabs = Invoke-RestMethod -Uri "http://127.0.0.1:$CdpPort/json/list" -TimeoutSec 1 -Proxy $null
-            $normalized = $uiUrl.TrimEnd('/')
-            $hit = @($tabs | Where-Object {
-                $_.type -eq 'page' -and -not [string]::IsNullOrWhiteSpace([string]$_.url) -and
-                ([string]$_.url).TrimEnd('/') -ieq $normalized
-            })
-            if ($hit.Count -gt 0) {
-                $openedInCdp = $true
-            } else {
-                try {
-                    Invoke-RestMethod -Method Put -Uri "http://127.0.0.1:$CdpPort/json/new?$uiUrl" -TimeoutSec 2 -Proxy $null | Out-Null
-                    $openedInCdp = $true
-                } catch {
-                    Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:$CdpPort/json/new?$uiUrl" -TimeoutSec 2 -Proxy $null | Out-Null
-                    $openedInCdp = $true
-                }
-            }
-        } catch { }
+        $chromeHelper = Join-Path $PSScriptRoot 'start-chrome.ps1'
+        if (Test-Path -LiteralPath $chromeHelper -PathType Leaf) {
+            try {
+                & powershell -NoProfile -ExecutionPolicy Bypass -File $chromeHelper -CdpPort $CdpPort -UiUrl $uiUrl -OnlyIfRunning | Out-Null
+                if ($LASTEXITCODE -eq 0) { $openedInCdp = $true }
+            } catch { }
+        }
         if (-not $openedInCdp) {
             try {
                 Start-Process $uiUrl -ErrorAction Stop
