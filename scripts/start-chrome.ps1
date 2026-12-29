@@ -5,7 +5,8 @@ param(
     [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemlatch-chrome-profile'),
     [string]$Url = 'https://gemini.google.com/app?hl=en',
     [string]$ChromePath = '',
-    [string]$UiUrl = ''
+    [string]$UiUrl = '',
+    [switch]$OnlyIfRunning
 )
 
 Set-StrictMode -Version Latest
@@ -15,30 +16,34 @@ $cdpUrl = "http://127.0.0.1:$CdpPort/json/version"
 
 function Open-CdpUiTab {
     param([int]$TargetPort, [string]$TargetUrl)
-    if ([string]::IsNullOrWhiteSpace($TargetUrl)) { return }
+    if ([string]::IsNullOrWhiteSpace($TargetUrl)) { return $true }
     $normalized = $TargetUrl.TrimEnd('/')
     try {
         $tabs = Invoke-RestMethod -Uri "http://127.0.0.1:$TargetPort/json/list" -TimeoutSec 2 -Proxy $null
         $hit = @($tabs | Where-Object {
-            $_.type -eq 'page' -and -not [string]::IsNullOrWhiteSpace([string]$_.url) -and
+            $null -ne $_ -and
+            $_.PSObject.Properties['type'] -and $_.type -eq 'page' -and
+            $_.PSObject.Properties['url'] -and -not [string]::IsNullOrWhiteSpace([string]$_.url) -and
             ([string]$_.url).TrimEnd('/') -ieq $normalized
         })
         if ($hit.Count -gt 0) {
             Write-Host "Monitor UI tab is already open in CDP Chrome ($TargetUrl)." -ForegroundColor Green
-            return
+            return $true
         }
     } catch { }
     $newEndpoint = "http://127.0.0.1:$TargetPort/json/new?$TargetUrl"
     try {
         Invoke-RestMethod -Method Put -Uri $newEndpoint -TimeoutSec 2 -Proxy $null | Out-Null
         Write-Host "Opened Monitor UI tab in CDP Chrome ($TargetUrl)." -ForegroundColor Green
-        return
+        return $true
     } catch { }
     try {
         Invoke-RestMethod -Method Get -Uri $newEndpoint -TimeoutSec 2 -Proxy $null | Out-Null
         Write-Host "Opened Monitor UI tab in CDP Chrome ($TargetUrl)." -ForegroundColor Green
+        return $true
     } catch {
         Write-Warning "Could not open Monitor UI tab in CDP Chrome; open $TargetUrl manually."
+        return $false
     }
 }
 
@@ -46,10 +51,14 @@ try {
     $existing = Invoke-RestMethod -Uri $cdpUrl -TimeoutSec 1 -Proxy $null
     if ($null -ne $existing) {
         Write-Host "CDP Chrome is already running on 127.0.0.1:$CdpPort." -ForegroundColor Green
-        Open-CdpUiTab -TargetPort $CdpPort -TargetUrl $UiUrl
-        exit 0
+        $ok = Open-CdpUiTab -TargetPort $CdpPort -TargetUrl $UiUrl
+        if ($ok) { exit 0 } else { exit 1 }
     }
 } catch { }
+
+if ($OnlyIfRunning) {
+    exit 2
+}
 
 $resolvedChrome = $null
 $browserLabel = 'Chrome'

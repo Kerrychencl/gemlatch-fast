@@ -6,6 +6,12 @@ $tokens = $null
 $parseErrors = $null
 $syntax = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $StartupScript), [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count -ne 0) { throw 'Startup script has syntax errors' }
+$chromeScript = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $StartupScript)) 'start-chrome.ps1'
+if (Test-Path -LiteralPath $chromeScript -PathType Leaf) {
+    $chromeErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($chromeScript, [ref]$null, [ref]$chromeErrors)
+    if ($chromeErrors.Count -ne 0) { throw 'start-chrome.ps1 has syntax errors' }
+}
 $definitions = $syntax.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-GatewayReadinessError' }, $true)
 if ($definitions.Count -ne 1) { throw 'Expected the startup readiness function' }
 . ([scriptblock]::Create($definitions[0].Extent.Text))

@@ -1025,6 +1025,12 @@ tbody th { font-weight: 600; }
     return ms + " ms";
   };
 
+  const fmtLocalTime = (iso) => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? String(iso).replace("T", " ").slice(0, 19) : d.toLocaleString();
+  };
+
   const phaseTagClass = (phase) => {
     if (phase === "completed") return "tag ok";
     if (phase === "failed" || phase === "timed_out" || phase === "rate_limited") return "tag danger";
@@ -1208,7 +1214,7 @@ tbody th { font-weight: 600; }
     det.appendChild(sum);
 
     const detail = el("div", "hist-detail");
-    const stamp = task.created_at ? task.created_at.replace("T", " ").slice(0, 19) : "";
+    const stamp = fmtLocalTime(task.created_at);
     detail.appendChild(el("div", "hist-id mono", (task.task_id || "-") + (stamp ? " · " + stamp : "")));
     if (task.prompt_preview) {
       detail.appendChild(el("p", "prompt", task.prompt_preview));
@@ -1250,6 +1256,10 @@ tbody th { font-weight: 600; }
     }
   };
 
+  let lastActiveKey = null;
+  let lastHistoryKey = null;
+  let lastToolsKey = null;
+
   const render = (data) => {
     const dot = document.getElementById("conn-dot");
     dot.className = "conn-dot live";
@@ -1276,16 +1286,24 @@ tbody th { font-weight: 600; }
     histTabCount.hidden = historyTasks.length === 0;
 
     document.getElementById("active-meta").textContent = activeTotal > 0 ? activeTotal + " 筆執行中" : "待機中";
-    const activeBox = document.getElementById("active-tasks");
-    if (activeTasks.length === 0) {
-      activeBox.replaceChildren(el("div", "quiet-empty", "目前沒有進行中的任務。委派任務啟動後會即時顯示於此。"));
-    } else {
-      activeBox.replaceChildren(...activeTasks.map(renderActiveTask));
+    const activeKey = JSON.stringify(activeTasks);
+    if (activeKey !== lastActiveKey) {
+      lastActiveKey = activeKey;
+      const activeBox = document.getElementById("active-tasks");
+      if (activeTasks.length === 0) {
+        activeBox.replaceChildren(el("div", "quiet-empty", "目前沒有進行中的任務。委派任務啟動後會即時顯示於此。"));
+      } else {
+        activeBox.replaceChildren(...activeTasks.map(renderActiveTask));
+      }
     }
 
-    renderHistoryContainer(document.getElementById("recent-history"), historyTasks.slice(0, 5));
     document.getElementById("hist-count").textContent = historyTasks.length + " 筆";
-    renderHistoryContainer(document.getElementById("history-tasks"), historyTasks);
+    const historyKey = JSON.stringify(historyTasks);
+    if (historyKey !== lastHistoryKey) {
+      lastHistoryKey = historyKey;
+      renderHistoryContainer(document.getElementById("recent-history"), historyTasks.slice(0, 5));
+      renderHistoryContainer(document.getElementById("history-tasks"), historyTasks);
+    }
 
     const ts = data.tool_summary || {};
     const totalCalls = ts.total_calls || 0;
@@ -1307,42 +1325,53 @@ tbody th { font-weight: 600; }
     document.getElementById("tool-summary-meta").textContent =
       "共 " + totalCalls + " 次呼叫 · 高速工具 " + fastCalls + " 次 · 傳統搜尋 " + legacyCalls + " 次";
 
-    const tbody = document.getElementById("tool-rows");
     const rows = Array.isArray(ts.by_tool) ? ts.by_tool : [];
-    if (rows.length === 0) {
-      const tr = el("tr");
-      const td = el("td", "empty", "尚無工具呼叫紀錄。");
-      td.colSpan = 5;
-      tr.appendChild(td);
-      tbody.replaceChildren(tr);
-    } else {
-      tbody.replaceChildren(...rows.map((r) => {
+    const toolsKey = JSON.stringify(rows);
+    if (toolsKey !== lastToolsKey) {
+      lastToolsKey = toolsKey;
+      const tbody = document.getElementById("tool-rows");
+      if (rows.length === 0) {
         const tr = el("tr");
-        const nameCell = el("th", "mono");
-        nameCell.scope = "row";
-        nameCell.appendChild(document.createTextNode(r.tool || "-"));
-        if (FAST_TOOLS.has(r.tool)) {
-          nameCell.appendChild(el("span", "fast-mark", "加速"));
-        }
-        tr.appendChild(nameCell);
+        const td = el("td", "empty", "尚無工具呼叫紀錄。");
+        td.colSpan = 5;
+        tr.appendChild(td);
+        tbody.replaceChildren(tr);
+      } else {
+        tbody.replaceChildren(...rows.map((r) => {
+          const tr = el("tr");
+          const nameCell = el("th", "mono");
+          nameCell.scope = "row";
+          nameCell.appendChild(document.createTextNode(r.tool || "-"));
+          if (FAST_TOOLS.has(r.tool)) {
+            nameCell.appendChild(el("span", "fast-mark", "加速"));
+          }
+          tr.appendChild(nameCell);
 
-        const mkCell = (label, val, extraCls) => {
-          const td = el("td", "num" + (extraCls ? " " + extraCls : ""), val);
-          td.dataset.label = label;
-          return td;
-        };
-        tr.appendChild(mkCell("呼叫次數", r.calls || 0));
-        tr.appendChild(mkCell("失敗", r.errors || 0, r.errors ? "warn-text" : ""));
-        tr.appendChild(mkCell("平均耗時", fmtMs(r.avg_ms || 0)));
-        tr.appendChild(mkCell("最慢耗時", fmtMs(r.max_ms || 0)));
-        return tr;
-      }));
+          const mkCell = (label, val, extraCls) => {
+            const td = el("td", "num" + (extraCls ? " " + extraCls : ""), val);
+            td.dataset.label = label;
+            return td;
+          };
+          tr.appendChild(mkCell("呼叫次數", r.calls || 0));
+          tr.appendChild(mkCell("失敗", r.errors || 0, r.errors ? "warn-text" : ""));
+          tr.appendChild(mkCell("平均耗時", fmtMs(r.avg_ms || 0)));
+          tr.appendChild(mkCell("最慢耗時", fmtMs(r.max_ms || 0)));
+          return tr;
+        }));
+      }
     }
   };
 
   let timer = null;
+  let inFlight = false;
+  const scheduleNext = () => {
+    if (document.hidden || timer) return;
+    timer = setTimeout(poll, 2000);
+  };
   const poll = async () => {
-    if (document.hidden) return;
+    timer = null;
+    if (document.hidden || inFlight) return;
+    inFlight = true;
     try {
       const res = await fetch("/ui/state", { cache: "no-store" });
       if (!res.ok) throw new Error("HTTP " + res.status);
@@ -1350,18 +1379,20 @@ tbody th { font-weight: 600; }
     } catch (_) {
       document.getElementById("conn-dot").className = "conn-dot err";
       document.getElementById("conn-text").textContent = "連線中斷";
+    } finally {
+      inFlight = false;
+      scheduleNext();
     }
   };
 
   const start = () => {
-    if (timer) clearInterval(timer);
-    poll();
-    timer = setInterval(poll, 2000);
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (!inFlight) poll();
   };
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
-      if (timer) { clearInterval(timer); timer = null; }
+      if (timer) { clearTimeout(timer); timer = null; }
     } else {
       start();
     }
