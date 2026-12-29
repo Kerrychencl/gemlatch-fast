@@ -117,6 +117,7 @@ impl Default for DomSelectors {
                 "gem-menu-item".into(),
             ],
             mention_chip: vec![
+                "[data-lexical-editor=\"true\"] strong[data-lexical-text=\"true\"]".into(),
                 "[data-at-mention-chip=\"true\"]".into(),
                 "[data-chip-raw-text]".into(),
                 ".inline-chip-pill".into(),
@@ -372,6 +373,8 @@ async fn probe_page_inner(
                 }}
             }}
             const input = firstVis(sel.input);
+            // Guests get a composer too. The link in Google's header bar can be zero-size.
+            const guest = !!document.querySelector('#gb a[href^="https://accounts.google.com/ServiceLogin"]');
             const sendBtn = firstVis(sel.send_button);
             const sendEnabled = !!(sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true');
             const stopBtn = firstVis(sel.stop_button);
@@ -398,7 +401,7 @@ async fn probe_page_inner(
                 url,
                 page_lang: (() => {{ const l = document.documentElement && document.documentElement.lang ? String(document.documentElement.lang).trim() : ''; return l.length > 0 ? l : null; }})(),
                 ready_state: document.readyState || '',
-                logged_in: !loginRedirect && !!input,
+                logged_in: !loginRedirect && !guest && !!input,
                 login_redirect: loginRedirect,
                 captcha_required: captcha,
                 rate_limited: rateLimited,
@@ -2110,6 +2113,13 @@ attachment_preview = [".my-preview"]
                 .mention_chip
                 .iter()
                 .any(|s| s == ".inline-chip-pill")
+        );
+
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/gemini-mention-v2.json")).unwrap();
+        assert_eq!(
+            fixture["mentionChipSelectors"],
+            serde_json::json!(defaults.mention_chip)
         );
 
         let dir = tempfile::tempdir().unwrap();
