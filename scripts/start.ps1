@@ -29,7 +29,9 @@ param(
     [string]$LeadKeyFile = '',
     # Maximum global concurrent delegate workers (1..8).
     [ValidateRange(1, 8)]
-    [int]$MaxGlobalWorkers = 4
+    [int]$MaxGlobalWorkers = 4,
+    # Skip auto-opening the local /ui monitor page in the default browser.
+    [switch]$NoOpenUi
 )
 
 Set-StrictMode -Version Latest
@@ -504,6 +506,15 @@ try {
         Write-Host "Saved locally: $leadUrlFile"
     }
     Write-Host "$resolvedTunnel PID: $($tunnelProcess.Id). Public HTTPS MCP handshake verified."
+    $uiUrl = "http://127.0.0.1:$Port/ui"
+    Write-Host "Local Monitor UI: $uiUrl" -ForegroundColor Cyan
+    if (-not $NoOpenUi -and -not $RedactUrl -and [string]::IsNullOrWhiteSpace($env:CI)) {
+        try {
+            Start-Process $uiUrl -ErrorAction Stop
+        } catch {
+            Write-Warning "Could not auto-open the monitor page. Open $uiUrl manually."
+        }
+    }
     if ($resolvedTunnel -eq 'cloudflared') { Write-Host 'Quick Tunnel URLs change after restart; use -Tunnel ngrok or a Cloudflare Named Tunnel for a fixed URL.' } elseif ($null -eq $ngrokSpec) { Write-Host 'Tip: free ngrok accounts include 1 permanent static domain. Pass -NgrokDomain <your-domain> once to save it to .runtime\ngrok-domain.txt so restarts reuse the same URL without updating Gemini Web.' }
 } catch {
     if ($cleanupNeeded) {

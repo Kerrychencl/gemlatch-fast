@@ -254,92 +254,728 @@ const UI_HTML: &str = r##"<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>GemLatch 即時監控儀表板</title>
+<meta name="color-scheme" content="light dark">
+<title>GemLatch 本機監控</title>
+<script id="theme-init">try{var s=localStorage.getItem("gemlatch-color-scheme");if(s==="light"||s==="dark"){document.querySelector('meta[name="color-scheme"]').content=s;document.documentElement.dataset.theme=s;document.documentElement.style.colorScheme=s;}}catch(e){void e;}</script>
 <style>
-:root{--bg:#f6f8fb;--card:#ffffff;--ink:#0f172a;--muted:#475569;--line:#e2e8f0;--brand:#2563eb;--ok:#15803d;--ok-bg:#dcfce7;--warn:#b45309;--warn-bg:#fef3c7;--err:#b91c1c;--err-bg:#fee2e2;--chip:#f1f5f9;}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC",sans-serif}
-.wrap{max-width:1120px;margin:0 auto;padding:12px}
-.topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:12px}
-.title{display:flex;align-items:center;gap:8px;font-weight:700;font-size:16px}
-.badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;background:var(--chip);color:var(--muted)}
-.badge.ok{background:var(--ok-bg);color:var(--ok)}
-.badge.warn{background:var(--warn-bg);color:var(--warn)}
-.badge.err{background:var(--err-bg);color:var(--err)}
-.badge.brand{background:#dbeafe;color:var(--brand)}
-.meta-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px;color:var(--muted)}
-.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all}
-.grid{display:grid;grid-template-columns:1fr;gap:12px}
-@media(min-width:860px){.grid.two{grid-template-columns:1.3fr .7fr}}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
-.card h2{margin:0 0 10px;font-size:14px;display:flex;align-items:center;justify-content:space-between;gap:8px}
-.task-card{border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px;background:#fcfdff}
-.task-card:last-child{margin-bottom:0}
-.task-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px}
-.prompt{color:var(--muted);font-size:13px;margin:0 0 10px;white-space:pre-wrap;word-break:break-word}
-.stages{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin:8px 0 10px}
-.stage{font-size:11px;text-align:center;padding:5px 4px;border-radius:6px;background:var(--chip);color:var(--muted);font-weight:600}
-.stage.done{background:var(--ok-bg);color:var(--ok)}
-.stage.now{background:#dbeafe;color:var(--brand);box-shadow:inset 0 0 0 1px var(--brand)}
-.stage.err{background:var(--err-bg);color:var(--err)}
-.subhead{font-size:12px;font-weight:700;color:var(--muted);margin:10px 0 4px}
-.steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
-.steps li{display:flex;align-items:center;gap:6px;font-size:13px;padding:4px 8px;border-radius:6px;background:var(--chip)}
-.chips{display:flex;flex-wrap:wrap;gap:6px}
-.chip{font-size:12px;padding:2px 8px;border-radius:6px;background:var(--chip);color:var(--ink)}
-.tool-stream{display:flex;flex-direction:column;gap:4px;max-height:180px;overflow:auto}
-.tool-item{display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:4px 8px;border-radius:6px;background:var(--chip)}
-.table-wrap{overflow-x:auto}
-table{width:100%;border-collapse:collapse;font-size:12px}
-th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
-th{color:var(--muted);font-weight:600}
-td.num,th.num{text-align:right}
-details.hist{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px;background:#fff}
-details.hist summary{cursor:pointer;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;font-size:13px}
-.empty{color:var(--muted);font-size:13px;padding:8px 0}
+:root {
+  color-scheme: light dark;
+  --bg: #F7F7F5;
+  --surface: #FFFFFF;
+  --surface-subtle: #F1F2F0;
+  --border: #E5E7E4;
+  --border-strong: #CFD4CE;
+  --ink: #16181A;
+  --ink-muted: #5C636E;
+  --accent: #0F766E;
+  --accent-ink: #FFFFFF;
+  --accent-soft: #E6F4F1;
+  --ok: #15803D;
+  --ok-bg: #DCFCE7;
+  --warn: #B45309;
+  --warn-bg: #FEF3C7;
+  --danger: #B91C1C;
+  --danger-bg: #FEE2E2;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 15px;
+  --fs-lg: 18px;
+  --r-panel: 12px;
+  --r-control: 6px;
+  --font-sans: system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #111315;
+    --surface: #181B1F;
+    --surface-subtle: #20242B;
+    --border: #2A2F37;
+    --border-strong: #3B424E;
+    --ink: #F2F4F7;
+    --ink-muted: #9BA3AF;
+    --accent: #2DD4BF;
+    --accent-ink: #062420;
+    --accent-soft: #132C2A;
+    --ok: #4ADE80;
+    --ok-bg: #13281B;
+    --warn: #F59E0B;
+    --warn-bg: #2B2111;
+    --danger: #F87171;
+    --danger-bg: #2E1517;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #111315;
+  --surface: #181B1F;
+  --surface-subtle: #20242B;
+  --border: #2A2F37;
+  --border-strong: #3B424E;
+  --ink: #F2F4F7;
+  --ink-muted: #9BA3AF;
+  --accent: #2DD4BF;
+  --accent-ink: #062420;
+  --accent-soft: #132C2A;
+  --ok: #4ADE80;
+  --ok-bg: #13281B;
+  --warn: #F59E0B;
+  --warn-bg: #2B2111;
+  --danger: #F87171;
+  --danger-bg: #2E1517;
+}
+:root[data-theme="light"] { color-scheme: light; }
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  background: var(--bg);
+  color: var(--ink);
+  accent-color: var(--accent);
+  -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mono { font-family: var(--font-mono); }
+.tnum { font-variant-numeric: tabular-nums; }
+
+.top-bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.top-bar-inner {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 12px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.brand-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.brand {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+.conn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.conn-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+  flex-shrink: 0;
+}
+.conn-dot.live { background: var(--ok); }
+.conn-dot.err { background: var(--danger); }
+
+.segmented {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  gap: 2px;
+  flex-shrink: 0;
+}
+.seg-btn {
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+.seg-btn:hover { color: var(--ink); }
+.seg-btn.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--border);
+}
+
+.tabs-bar {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 0 20px;
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs-bar::-webkit-scrollbar { display: none; }
+.tab-btn {
+  position: relative;
+  flex: none;
+  padding: 10px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 120ms ease;
+}
+.tab-btn:hover { color: var(--ink); }
+.tab-btn[aria-selected="true"] { color: var(--ink); }
+.tab-btn[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 10px 0;
+  border-block-end: 2px solid var(--accent);
+}
+.tab-count {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.tab-count.is-live {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.tab-count[hidden] { display: none; }
+
+.page {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 20px 20px 56px;
+}
+.summary-strip {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel);
+  padding: 16px;
+  margin-bottom: 20px;
+}
+.ws-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+.ws-path {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+  word-break: break-all;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 20px;
+}
+@media (min-width: 640px) {
+  .metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.metric-label {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+  margin-bottom: 2px;
+}
+.metric-val {
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+.metric-val.ok { color: var(--ok); }
+.metric-val.accent { color: var(--accent); }
+.metric-val.err { color: var(--danger); }
+.metric-sub {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+  margin-top: 2px;
+}
+
+.tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel);
+  padding: 16px;
+}
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.card-head h2 {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+.meta {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+}
+.link-btn {
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.link-btn:hover {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.quiet-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: var(--fs-sm);
+  color: var(--ink-muted);
+  border: 1px dashed var(--border);
+  border-radius: var(--r-control);
+}
+.empty {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--ink-muted);
+}
+
+.item-row {
+  padding: 16px 0;
+  border-top: 1px solid var(--border);
+}
+.item-row:first-child { border-top: 0; padding-top: 0; }
+.item-row:last-child { padding-bottom: 0; }
+.row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.row-head .meta-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+}
+.warn-text { color: var(--warn); font-weight: 600; }
+.mono-title {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.tag {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+.tag.ok { background: var(--ok-bg); color: var(--ok); }
+.tag.accent { background: var(--accent-soft); color: var(--accent); }
+.tag.warn { background: var(--warn-bg); color: var(--warn); }
+.tag.danger { background: var(--danger-bg); color: var(--danger); }
+
+.prompt {
+  margin: 0 0 12px;
+  font-size: var(--fs-sm);
+  color: var(--ink-muted);
+  max-width: 65ch;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.stages {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0 0 14px;
+}
+.stage {
+  font-size: var(--fs-xs);
+  text-align: center;
+  padding: 6px 4px;
+  border-radius: var(--r-control);
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+.stage.done { background: var(--ok-bg); color: var(--ok); }
+.stage.now { background: var(--accent); color: var(--accent-ink); }
+.stage.err { background: var(--danger-bg); color: var(--danger); }
+
+.sub-block { margin-top: 14px; }
+.sub-label {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-muted);
+  margin-bottom: 6px;
+}
+.focus-line {
+  font-size: var(--fs-sm);
+  color: var(--ink);
+  margin-bottom: 8px;
+}
+.plan-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.plan-step {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: var(--fs-sm);
+}
+.step-tag {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+.step-tag.st-done { background: var(--ok-bg); color: var(--ok); }
+.step-tag.st-in_progress { background: var(--accent-soft); color: var(--accent); }
+.step-tag.st-failed { background: var(--danger-bg); color: var(--danger); }
+
+.file-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.file-item {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  padding: 3px 8px;
+  border-radius: var(--r-control);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  word-break: break-all;
+}
+
+.tool-stream {
+  display: flex;
+  flex-direction: column;
+  max-height: 196px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-control);
+}
+.tool-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  font-size: var(--fs-xs);
+  border-top: 1px solid var(--border);
+}
+.tool-item:first-child { border-top: 0; }
+.tool-item-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hist-row {
+  border-top: 1px solid var(--border);
+  padding: 12px 0;
+}
+.hist-row:first-child { border-top: 0; padding-top: 0; }
+.hist-row:last-child { padding-bottom: 0; }
+.hist-row summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.hist-row summary::-webkit-details-marker { display: none; }
+.hist-title {
+  font-size: var(--fs-sm);
+  color: var(--ink);
+  min-width: 0;
+  flex: 1 1 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hist-meta {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+  margin-left: auto;
+  white-space: nowrap;
+}
+.hist-detail {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: var(--r-control);
+  background: var(--surface-subtle);
+}
+.hist-id {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+  margin-bottom: 8px;
+  word-break: break-all;
+}
+.hist-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.hist-tool {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--ink);
+}
+
+.table-wrap {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+th, td {
+  text-align: left;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+thead th {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: var(--surface);
+}
+tbody tr:last-child td, tbody tr:last-child th { border-bottom: 0; }
+tbody th { font-weight: 600; }
+.num { text-align: right; }
+.fast-mark {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+@container (width < 520px) {
+  table, thead, tbody, tr, th, td { display: block; }
+  thead { display: none; }
+  tbody tr {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  tbody tr:last-child { border-bottom: 0; }
+  tbody th {
+    padding: 0 0 6px;
+    border: 0;
+  }
+  tbody td {
+    display: flex;
+    justify-content: space-between;
+    padding: 3px 0;
+    border: 0;
+    font-size: var(--fs-xs);
+  }
+  tbody td::before {
+    content: attr(data-label);
+    color: var(--ink-muted);
+    font-weight: 500;
+  }
+}
+
+@media (max-width: 560px) {
+  .top-bar-inner, .tabs-bar { padding-inline: 14px; }
+  .page { padding: 14px 14px 40px; }
+  .stages { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+  .stage { padding: 5px 2px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .seg-btn, .tab-btn, .link-btn { transition: none; }
+}
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header class="topbar">
-    <div>
-      <div class="title">
-        <span>GemLatch 本機監控</span>
-        <span id="version" class="badge">v-</span>
-        <span id="conn" class="badge">連線中</span>
-      </div>
-      <div id="root" class="meta-row mono">-</div>
+<header class="top-bar">
+  <div class="top-bar-inner">
+    <div class="brand-group">
+      <h1 class="brand">GemLatch</h1>
+      <span class="conn-pill">
+        <span id="conn-dot" class="conn-dot"></span>
+        <span id="conn-text" class="tnum">連線中</span>
+      </span>
     </div>
-    <div class="meta-row">
-      <span id="active-count" class="badge brand">活躍任務 0</span>
-      <span id="inflight-count" class="badge">執行中呼叫 0</span>
-      <span id="updated-at" class="badge">-</span>
+    <div class="segmented" role="group" aria-label="外觀主題">
+      <button type="button" class="seg-btn" data-theme-choice="system">系統</button>
+      <button type="button" class="seg-btn" data-theme-choice="light">淺色</button>
+      <button type="button" class="seg-btn" data-theme-choice="dark">深色</button>
     </div>
-  </header>
+  </div>
+  <nav class="tabs-bar" role="tablist" aria-label="監控檢視切換">
+    <button type="button" id="tab-desk" class="tab-btn" role="tab" aria-selected="true" data-tab="desk">工作台<span id="desk-count" class="tab-count is-live" hidden>0</span></button>
+    <button type="button" id="tab-tools" class="tab-btn" role="tab" aria-selected="false" data-tab="tools">工具統計</button>
+    <button type="button" id="tab-history" class="tab-btn" role="tab" aria-selected="false" data-tab="history">歷史紀錄<span id="hist-tab-count" class="tab-count" hidden>0</span></button>
+  </nav>
+</header>
 
-  <main class="grid two">
-    <section class="card">
-      <h2><span>進行中任務</span><span id="active-hint" class="badge">每 2 秒更新</span></h2>
-      <div id="active-tasks"><div class="empty">目前沒有進行中的任務。</div></div>
-    </section>
-
-    <section class="card">
-      <h2><span>工具加速與耗時統計</span><span id="fast-ratio" class="badge ok">高速佔比 -</span></h2>
-      <div id="tool-kpis" class="meta-row" style="margin-bottom:8px"></div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>工具</th><th class="num">次數</th><th class="num">錯誤</th><th class="num">平均 ms</th><th class="num">最慢 ms</th></tr></thead>
-          <tbody id="tool-rows"><tr><td colspan="5" class="empty">尚無工具呼叫紀錄。</td></tr></tbody>
-        </table>
+<main class="page">
+  <section class="summary-strip" aria-label="目前閘道摘要">
+    <div class="ws-row">
+      <div class="ws-path">工作區：<span id="root" class="mono">-</span></div>
+      <div id="updated-at" class="meta tnum">尚未更新</div>
+    </div>
+    <div class="metrics">
+      <div>
+        <div class="metric-label">活躍任務</div>
+        <div id="kpi-active" class="metric-val tnum">0</div>
+        <div id="kpi-mode" class="metric-sub">-</div>
       </div>
-    </section>
-  </main>
-
-  <section class="card" style="margin-top:12px">
-    <h2><span>最近歷史任務</span><span id="hist-count" class="badge">0 筆</span></h2>
-    <div id="history-tasks"><div class="empty">尚無歷史任務。</div></div>
+      <div>
+        <div class="metric-label">執行中呼叫</div>
+        <div id="kpi-inflight" class="metric-val tnum">0</div>
+        <div class="metric-sub">每 2 秒同步</div>
+      </div>
+      <div>
+        <div class="metric-label">高速工具佔比</div>
+        <div id="kpi-fast-ratio" class="metric-val accent tnum">-</div>
+        <div id="kpi-fast-detail" class="metric-sub">批次／大綱／平行檢查</div>
+      </div>
+      <div>
+        <div class="metric-label">累計呼叫</div>
+        <div id="kpi-total-calls" class="metric-val tnum">0</div>
+        <div id="kpi-total-errors" class="metric-sub">錯誤 0</div>
+      </div>
+    </div>
   </section>
-</div>
+
+  <div id="panel-desk" role="tabpanel" aria-labelledby="tab-desk">
+    <div class="tab-body">
+      <section class="card">
+        <div class="card-head">
+          <h2>進行中任務</h2>
+          <span id="active-meta" class="meta tnum">待機中</span>
+        </div>
+        <div id="active-tasks"><div class="quiet-empty">目前沒有進行中的任務。委派任務啟動後會即時顯示於此。</div></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>近期任務紀錄</h2>
+          <button type="button" id="btn-all-history" class="link-btn">檢視全部歷史</button>
+        </div>
+        <div id="recent-history"><p class="empty">尚無歷史任務。</p></div>
+      </section>
+    </div>
+  </div>
+
+  <div id="panel-tools" role="tabpanel" aria-labelledby="tab-tools" hidden="until-found">
+    <div class="tab-body">
+      <section class="card">
+        <div class="card-head">
+          <h2>工具加速與耗時明細</h2>
+          <span id="tool-summary-meta" class="meta tnum">-</span>
+        </div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="工具加速與耗時統計">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">工具名稱</th>
+                <th scope="col" class="num">呼叫次數</th>
+                <th scope="col" class="num">失敗</th>
+                <th scope="col" class="num">平均耗時</th>
+                <th scope="col" class="num">最慢耗時</th>
+              </tr>
+            </thead>
+            <tbody id="tool-rows"><tr><td colspan="5" class="empty">尚無工具呼叫紀錄。</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden="until-found">
+    <div class="tab-body">
+      <section class="card">
+        <div class="card-head">
+          <h2>最近歷史任務</h2>
+          <span id="hist-count" class="meta tnum">0 筆</span>
+        </div>
+        <div id="history-tasks"><p class="empty">尚無歷史任務。</p></div>
+      </section>
+    </div>
+  </div>
+</main>
+
 <script>
 (() => {
   const STAGES = [
@@ -351,7 +987,27 @@ details.hist summary{cursor:pointer;display:flex;flex-wrap:wrap;align-items:cent
   ];
   const TERMINAL = new Set(["completed", "failed", "needs_input", "timed_out", "cancelled", "rate_limited"]);
   const PHASE_INDEX = { pending: 0, claimed: 0, exploring: 1, editing: 2, verifying: 3, completed: 4 };
-  const STATUS_ICON = { done: "✓", in_progress: "▶", failed: "✕", skipped: "–", pending: "○" };
+  const PHASE_LABEL = {
+    pending: "等待領單",
+    claimed: "已領單",
+    exploring: "讀碼探索",
+    editing: "修改檔案",
+    verifying: "自動驗收",
+    completed: "完成",
+    failed: "失敗",
+    needs_input: "需人工介入",
+    timed_out: "逾時",
+    cancelled: "已取消",
+    rate_limited: "遇到限流"
+  };
+  const STEP_LABEL = {
+    done: "完成",
+    in_progress: "進行中",
+    failed: "失敗",
+    skipped: "略過",
+    pending: "待辦"
+  };
+  const FAST_TOOLS = new Set(["batch_search", "code_outline", "run_checks", "batch_read"]);
 
   const el = (tag, cls, text) => {
     const node = document.createElement(tag);
@@ -365,15 +1021,93 @@ details.hist summary{cursor:pointer;display:flex;flex-wrap:wrap;align-items:cent
     if (sec < 60) return sec + "s";
     const m = Math.floor(sec / 60);
     const s = sec % 60;
-    return m + "m " + s + "s";
+    return m + "m " + String(s).padStart(2, "0") + "s";
   };
 
-  const phaseBadgeClass = (phase) => {
-    if (phase === "completed") return "badge ok";
-    if (phase === "failed" || phase === "timed_out" || phase === "rate_limited") return "badge err";
-    if (phase === "needs_input" || phase === "cancelled") return "badge warn";
-    return "badge brand";
+  const fmtMs = (ms) => {
+    if (ms === null || ms === undefined) return "-";
+    if (ms >= 1000) return (ms / 1000).toFixed(2) + " s";
+    return ms + " ms";
   };
+
+  const phaseTagClass = (phase) => {
+    if (phase === "completed") return "tag ok";
+    if (phase === "failed" || phase === "timed_out" || phase === "rate_limited") return "tag danger";
+    if (phase === "needs_input" || phase === "cancelled") return "tag warn";
+    return "tag accent";
+  };
+
+  const phaseText = (phase, status) => PHASE_LABEL[phase] || PHASE_LABEL[status] || phase || status || "-";
+
+  // Theme switcher (system / light / dark)
+  const themeBtns = Array.from(document.querySelectorAll("[data-theme-choice]"));
+  const applyTheme = (choice) => {
+    const root = document.documentElement;
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    if (choice === "light" || choice === "dark") {
+      root.dataset.theme = choice;
+      root.style.colorScheme = choice;
+      if (meta) meta.content = choice;
+      try { localStorage.setItem("gemlatch-color-scheme", choice); } catch (_) {}
+    } else {
+      delete root.dataset.theme;
+      root.style.colorScheme = "light dark";
+      if (meta) meta.content = "light dark";
+      try { localStorage.removeItem("gemlatch-color-scheme"); } catch (_) {}
+    }
+    themeBtns.forEach((b) => b.classList.toggle("is-active", b.dataset.themeChoice === choice));
+  };
+  let savedTheme = "system";
+  try {
+    const s = localStorage.getItem("gemlatch-color-scheme");
+    if (s === "light" || s === "dark") savedTheme = s;
+  } catch (_) {}
+  applyTheme(savedTheme);
+  themeBtns.forEach((b) => b.addEventListener("click", () => applyTheme(b.dataset.themeChoice)));
+
+  // Accessible tabs with hidden="until-found" and keyboard navigation
+  const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+  const panels = {
+    desk: document.getElementById("panel-desk"),
+    tools: document.getElementById("panel-tools"),
+    history: document.getElementById("panel-history")
+  };
+  const selectTab = (name, focusTab) => {
+    tabs.forEach((t) => {
+      const active = t.dataset.tab === name;
+      t.setAttribute("aria-selected", active ? "true" : "false");
+      t.tabIndex = active ? 0 : -1;
+      if (active && focusTab) {
+        t.focus();
+        t.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    });
+    Object.entries(panels).forEach(([key, panel]) => {
+      if (key === name) {
+        panel.removeAttribute("hidden");
+      } else {
+        panel.setAttribute("hidden", "until-found");
+      }
+    });
+  };
+  tabs.forEach((t, idx) => {
+    t.addEventListener("click", () => selectTab(t.dataset.tab, false));
+    t.addEventListener("keydown", (ev) => {
+      let next = null;
+      if (ev.key === "ArrowRight") next = (idx + 1) % tabs.length;
+      else if (ev.key === "ArrowLeft") next = (idx - 1 + tabs.length) % tabs.length;
+      else if (ev.key === "Home") next = 0;
+      else if (ev.key === "End") next = tabs.length - 1;
+      if (next !== null) {
+        ev.preventDefault();
+        selectTab(tabs[next].dataset.tab, true);
+      }
+    });
+  });
+  Object.entries(panels).forEach(([key, panel]) => {
+    panel.addEventListener("beforematch", () => selectTab(key, false));
+  });
+  document.getElementById("btn-all-history").addEventListener("click", () => selectTab("history", false));
 
   const renderStages = (phase) => {
     const box = el("div", "stages");
@@ -390,153 +1124,194 @@ details.hist summary{cursor:pointer;display:flex;flex-wrap:wrap;align-items:cent
   };
 
   const renderActiveTask = (task) => {
-    const card = el("div", "task-card");
-    const head = el("div", "task-head");
-    const left = el("div", "meta-row");
-    left.appendChild(el("span", "mono", task.task_id || "-"));
-    left.appendChild(el("span", phaseBadgeClass(task.phase), task.phase || task.status || "-"));
-    const right = el("div", "meta-row");
-    right.appendChild(el("span", "badge", "耗時 " + fmtSec(task.elapsed_sec)));
+    const row = el("div", "item-row");
+    const head = el("div", "row-head");
+    head.appendChild(el("span", phaseTagClass(task.phase), phaseText(task.phase, task.status)));
+    head.appendChild(el("strong", "mono-title", task.task_id || "-"));
+
+    const right = el("div", "meta-right tnum");
+    right.appendChild(el("span", "", "耗時 " + fmtSec(task.elapsed_sec)));
     if (task.idle_sec !== null && task.idle_sec !== undefined) {
-      const idleCls = task.idle_sec >= 60 ? "badge warn" : "badge";
+      const idleCls = task.idle_sec >= 60 ? "warn-text" : "";
       right.appendChild(el("span", idleCls, "靜止 " + fmtSec(task.idle_sec)));
     }
     if (task.in_flight_calls > 0) {
-      right.appendChild(el("span", "badge brand", "執行中 " + task.in_flight_calls));
+      right.appendChild(el("span", "tag accent", "執行中 " + task.in_flight_calls));
     }
-    head.appendChild(left);
     head.appendChild(right);
-    card.appendChild(head);
+    row.appendChild(head);
 
     if (task.prompt_preview) {
-      card.appendChild(el("p", "prompt", task.prompt_preview));
+      row.appendChild(el("p", "prompt", task.prompt_preview));
     }
-    card.appendChild(renderStages(task.phase));
+    row.appendChild(renderStages(task.phase));
 
     if (task.progress && (task.progress.title || task.progress.focus || (task.progress.steps && task.progress.steps.length))) {
-      const heading = task.progress.title ? "步驟清單：" + task.progress.title : "步驟清單";
-      card.appendChild(el("div", "subhead", heading));
+      const block = el("div", "sub-block");
+      const heading = task.progress.title ? "步驟進度 · " + task.progress.title : "步驟進度";
+      block.appendChild(el("div", "sub-label", heading));
       if (task.progress.focus) {
-        card.appendChild(el("div", "meta-row", "目前焦點：" + task.progress.focus));
+        block.appendChild(el("div", "focus-line", task.progress.focus));
       }
       if (Array.isArray(task.progress.steps) && task.progress.steps.length > 0) {
-        const ul = el("ul", "steps");
+        const ul = el("ul", "plan-steps");
         task.progress.steps.forEach((step) => {
-          const li = el("li");
-          const icon = STATUS_ICON[step.status] || "○";
-          li.appendChild(el("span", "badge", icon));
+          const li = el("li", "plan-step");
+          const st = step.status || "pending";
+          li.appendChild(el("span", "step-tag st-" + st, STEP_LABEL[st] || st));
           li.appendChild(el("span", "", step.title || ""));
           ul.appendChild(li);
         });
-        card.appendChild(ul);
+        block.appendChild(ul);
       }
+      row.appendChild(block);
     }
 
     if (Array.isArray(task.touched_files) && task.touched_files.length > 0) {
-      card.appendChild(el("div", "subhead", "即時改動檔案 (" + task.touched_files.length + ")"));
-      const chips = el("div", "chips");
-      task.touched_files.forEach((f) => chips.appendChild(el("span", "chip mono", f)));
-      card.appendChild(chips);
+      const block = el("div", "sub-block");
+      block.appendChild(el("div", "sub-label", "已改動檔案（" + task.touched_files.length + "）"));
+      const list = el("div", "file-list");
+      task.touched_files.forEach((f) => list.appendChild(el("span", "file-item", f)));
+      block.appendChild(list);
+      row.appendChild(block);
     }
 
     if (Array.isArray(task.recent_tools) && task.recent_tools.length > 0) {
-      card.appendChild(el("div", "subhead", "最近工具流"));
+      const block = el("div", "sub-block");
+      block.appendChild(el("div", "sub-label", "最近工具紀錄"));
       const stream = el("div", "tool-stream");
       task.recent_tools.slice().reverse().forEach((tr) => {
-        const row = el("div", "tool-item");
-        row.appendChild(el("span", "mono", (tr.ok ? "✓ " : "✕ ") + (tr.tool || "-")));
-        row.appendChild(el("span", "", (tr.duration_ms || 0) + " ms"));
-        stream.appendChild(row);
+        const item = el("div", "tool-item");
+        const left = el("div", "tool-item-left");
+        left.appendChild(el("span", tr.ok ? "tag ok" : "tag danger", tr.ok ? "成功" : "失敗"));
+        left.appendChild(el("span", "mono", tr.tool || "-"));
+        item.appendChild(left);
+        item.appendChild(el("span", "meta tnum", fmtMs(tr.duration_ms || 0)));
+        stream.appendChild(item);
       });
-      card.appendChild(stream);
+      block.appendChild(stream);
+      row.appendChild(block);
     }
-    return card;
+    return row;
   };
 
   const renderHistoryTask = (task, isOpen) => {
-    const det = el("details", "hist");
+    const det = el("details", "hist-row");
     if (task.task_id) det.dataset.taskId = task.task_id;
     if (isOpen) det.open = true;
+
     const sum = el("summary");
-    const left = el("span", "meta-row");
-    left.appendChild(el("span", "mono", task.task_id || "-"));
-    left.appendChild(el("span", phaseBadgeClass(task.phase), task.phase || task.status || "-"));
-    const right = el("span", "meta-row");
+    sum.appendChild(el("span", phaseTagClass(task.phase), phaseText(task.phase, task.status)));
+    const firstLine = (task.prompt_preview || "").split(/\r?\n/)[0].trim();
+    sum.appendChild(el("span", "hist-title", firstLine || task.task_id || "未命名任務"));
     const calls = task.telemetry ? task.telemetry.total_calls : 0;
-    right.appendChild(el("span", "badge", calls + " 次呼叫"));
-    right.appendChild(el("span", "badge", fmtSec(task.elapsed_sec)));
-    sum.appendChild(left);
-    sum.appendChild(right);
+    const files = Array.isArray(task.touched_files) ? task.touched_files.length : 0;
+    const metaParts = [];
+    if (files > 0) metaParts.push(files + " 檔");
+    if (calls > 0) metaParts.push(calls + " 次呼叫");
+    metaParts.push(fmtSec(task.elapsed_sec));
+    sum.appendChild(el("span", "hist-meta tnum", metaParts.join(" · ")));
     det.appendChild(sum);
 
+    const detail = el("div", "hist-detail");
+    const stamp = task.created_at ? task.created_at.replace("T", " ").slice(0, 19) : "";
+    detail.appendChild(el("div", "hist-id mono", (task.task_id || "-") + (stamp ? " · " + stamp : "")));
     if (task.prompt_preview) {
-      det.appendChild(el("p", "prompt", task.prompt_preview));
+      detail.appendChild(el("p", "prompt", task.prompt_preview));
+    }
+    if (Array.isArray(task.touched_files) && task.touched_files.length > 0) {
+      detail.appendChild(el("div", "sub-label", "改動檔案（" + task.touched_files.length + "）"));
+      const fl = el("div", "file-list");
+      task.touched_files.forEach((f) => fl.appendChild(el("span", "file-item", f)));
+      detail.appendChild(fl);
     }
     if (task.telemetry && task.telemetry.by_tool) {
       const entries = Object.entries(task.telemetry.by_tool).sort((a, b) => (b[1].calls || 0) - (a[1].calls || 0));
       if (entries.length > 0) {
-        const chips = el("div", "chips");
+        const wrap = el("div", "sub-block");
+        wrap.appendChild(el("div", "sub-label", "工具耗時明細"));
+        const chips = el("div", "hist-tools");
         entries.forEach(([name, st]) => {
           const avg = st.calls ? Math.round((st.total_duration_ms || 0) / st.calls) : 0;
-          chips.appendChild(el("span", "chip mono", name + " ×" + st.calls + " (avg " + avg + "ms)"));
+          chips.appendChild(el("span", "hist-tool tnum", name + " ×" + st.calls + " · 均 " + fmtMs(avg)));
         });
-        det.appendChild(chips);
+        wrap.appendChild(chips);
+        detail.appendChild(wrap);
       }
     }
+    det.appendChild(detail);
     return det;
   };
 
+  const renderHistoryContainer = (container, tasks) => {
+    const openIds = new Set(
+      Array.from(container.querySelectorAll("details.hist-row[open]"))
+        .map((node) => node.dataset.taskId)
+        .filter(Boolean)
+    );
+    if (tasks.length === 0) {
+      container.replaceChildren(el("p", "empty", "尚無歷史任務。"));
+    } else {
+      container.replaceChildren(...tasks.map((t) => renderHistoryTask(t, openIds.has(t.task_id))));
+    }
+  };
+
   const render = (data) => {
-    document.getElementById("version").textContent = "v" + (data.version || "-");
+    const dot = document.getElementById("conn-dot");
+    dot.className = "conn-dot live";
+    document.getElementById("conn-text").textContent = "已連線 · v" + (data.version || "-");
     document.getElementById("root").textContent = data.root || "-";
-    const conn = document.getElementById("conn");
-    conn.className = "badge ok";
-    conn.textContent = data.delegate ? "Delegate 啟用" : "即時連線";
-    const activeIds = Array.isArray(data.active_task_ids) ? data.active_task_ids : [];
-    document.getElementById("active-count").textContent = "活躍任務 " + activeIds.length;
-    document.getElementById("inflight-count").textContent = "執行中呼叫 " + (data.in_flight_calls || 0);
-    document.getElementById("updated-at").textContent = new Date().toLocaleTimeString();
+    document.getElementById("updated-at").textContent = "更新於 " + new Date().toLocaleTimeString();
 
     const tasks = Array.isArray(data.tasks) ? data.tasks : [];
     const activeTasks = tasks.filter((t) => !TERMINAL.has(t.phase));
     const historyTasks = tasks.filter((t) => TERMINAL.has(t.phase));
+    const activeIds = Array.isArray(data.active_task_ids) ? data.active_task_ids : [];
+    const activeTotal = Math.max(activeTasks.length, activeIds.length);
 
+    document.getElementById("kpi-active").textContent = String(activeTotal);
+    document.getElementById("kpi-mode").textContent = data.delegate ? "委派模式啟用中" : "標準模式";
+    document.getElementById("kpi-inflight").textContent = String(data.in_flight_calls || 0);
+
+    const deskCount = document.getElementById("desk-count");
+    deskCount.textContent = String(activeTotal);
+    deskCount.hidden = activeTotal === 0;
+
+    const histTabCount = document.getElementById("hist-tab-count");
+    histTabCount.textContent = String(historyTasks.length);
+    histTabCount.hidden = historyTasks.length === 0;
+
+    document.getElementById("active-meta").textContent = activeTotal > 0 ? activeTotal + " 筆執行中" : "待機中";
     const activeBox = document.getElementById("active-tasks");
     if (activeTasks.length === 0) {
-      activeBox.replaceChildren(el("div", "empty", "目前沒有進行中的任務。"));
+      activeBox.replaceChildren(el("div", "quiet-empty", "目前沒有進行中的任務。委派任務啟動後會即時顯示於此。"));
     } else {
       activeBox.replaceChildren(...activeTasks.map(renderActiveTask));
     }
 
-    const histBox = document.getElementById("history-tasks");
-    const openHist = new Set(
-      Array.from(histBox.querySelectorAll("details.hist[open]"))
-        .map((node) => node.dataset.taskId)
-        .filter(Boolean)
-    );
+    renderHistoryContainer(document.getElementById("recent-history"), historyTasks.slice(0, 5));
     document.getElementById("hist-count").textContent = historyTasks.length + " 筆";
-    if (historyTasks.length === 0) {
-      histBox.replaceChildren(el("div", "empty", "尚無歷史任務。"));
-    } else {
-      histBox.replaceChildren(
-        ...historyTasks.map((t) => renderHistoryTask(t, openHist.has(t.task_id)))
-      );
-    }
+    renderHistoryContainer(document.getElementById("history-tasks"), historyTasks);
 
     const ts = data.tool_summary || {};
     const totalCalls = ts.total_calls || 0;
+    const totalErrors = ts.total_errors || 0;
     const fastCalls = ts.fast_tool_calls || 0;
     const legacyCalls = ts.legacy_search_calls || 0;
     const ratio = totalCalls > 0 ? Math.round((fastCalls * 100) / totalCalls) + "%" : "-";
-    document.getElementById("fast-ratio").textContent = "高速佔比 " + ratio;
 
-    const kpis = document.getElementById("tool-kpis");
-    kpis.replaceChildren(
-      el("span", "badge", "總呼叫 " + totalCalls),
-      el("span", ts.total_errors ? "badge err" : "badge", "錯誤 " + (ts.total_errors || 0)),
-      el("span", "badge ok", "高速工具 " + fastCalls),
-      el("span", "badge", "傳統搜尋 " + legacyCalls)
-    );
+    document.getElementById("kpi-fast-ratio").textContent = ratio;
+    document.getElementById("kpi-fast-detail").textContent =
+      totalCalls > 0 ? "高速 " + fastCalls + " · 傳統搜尋 " + legacyCalls : "尚無統計資料";
+
+    const totalEl = document.getElementById("kpi-total-calls");
+    totalEl.textContent = String(totalCalls);
+    const errEl = document.getElementById("kpi-total-errors");
+    errEl.textContent = totalErrors > 0 ? "錯誤 " + totalErrors + " 次" : "無錯誤";
+    errEl.className = totalErrors > 0 ? "metric-sub warn-text" : "metric-sub";
+
+    document.getElementById("tool-summary-meta").textContent =
+      "共 " + totalCalls + " 次呼叫 · 高速工具 " + fastCalls + " 次 · 傳統搜尋 " + legacyCalls + " 次";
 
     const tbody = document.getElementById("tool-rows");
     const rows = Array.isArray(ts.by_tool) ? ts.by_tool : [];
@@ -549,11 +1324,23 @@ details.hist summary{cursor:pointer;display:flex;flex-wrap:wrap;align-items:cent
     } else {
       tbody.replaceChildren(...rows.map((r) => {
         const tr = el("tr");
-        tr.appendChild(el("td", "mono", r.tool || "-"));
-        tr.appendChild(el("td", "num", r.calls || 0));
-        tr.appendChild(el("td", "num", r.errors || 0));
-        tr.appendChild(el("td", "num", r.avg_ms || 0));
-        tr.appendChild(el("td", "num", r.max_ms || 0));
+        const nameCell = el("th", "mono");
+        nameCell.scope = "row";
+        nameCell.appendChild(document.createTextNode(r.tool || "-"));
+        if (FAST_TOOLS.has(r.tool)) {
+          nameCell.appendChild(el("span", "fast-mark", "加速"));
+        }
+        tr.appendChild(nameCell);
+
+        const mkCell = (label, val, extraCls) => {
+          const td = el("td", "num" + (extraCls ? " " + extraCls : ""), val);
+          td.dataset.label = label;
+          return td;
+        };
+        tr.appendChild(mkCell("呼叫次數", r.calls || 0));
+        tr.appendChild(mkCell("失敗", r.errors || 0, r.errors ? "warn-text" : ""));
+        tr.appendChild(mkCell("平均耗時", fmtMs(r.avg_ms || 0)));
+        tr.appendChild(mkCell("最慢耗時", fmtMs(r.max_ms || 0)));
         return tr;
       }));
     }
@@ -567,9 +1354,8 @@ details.hist summary{cursor:pointer;display:flex;flex-wrap:wrap;align-items:cent
       if (!res.ok) throw new Error("HTTP " + res.status);
       render(await res.json());
     } catch (_) {
-      const conn = document.getElementById("conn");
-      conn.className = "badge err";
-      conn.textContent = "連線中斷";
+      document.getElementById("conn-dot").className = "conn-dot err";
+      document.getElementById("conn-text").textContent = "連線中斷";
     }
   };
 
