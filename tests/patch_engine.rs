@@ -487,6 +487,7 @@ async fn dry_run_previews_diff_with_zero_side_effects() {
                 verify: Some("git_readonly".into()),
                 dry_run: true,
                 best_effort: false,
+                rollback_on_verify_fail: false,
             },
             CancellationToken::new(),
         )

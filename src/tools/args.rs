@@ -113,6 +113,9 @@ pub struct SafePatchArgs {
     /// Apply non-failing edits and report failures separately instead of aborting the batch.
     #[serde(default)]
     pub best_effort: bool,
+    /// Automatically restore this patch's snapshot if `verify` fails (ignored in `dry_run`).
+    #[serde(default)]
+    pub rollback_on_verify_fail: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

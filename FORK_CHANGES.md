@@ -12,7 +12,7 @@
 - **個人分叉倉庫**：`https://github.com/Kerrychencl/gemlatch-fast`
 - **上游原始倉庫**：`https://github.com/DicSeek/gemlatch`
 - **目前對齊的上游基準版本**：`v0.8.3`（`9587a7c`，已包含上游 PR #58、#60、#61、#62、#63、#64、#65、#68、#69 修復：含 Worker Schema 精簡與傳輸量減半、Neon `Connecting` 卡頓自動自救、統一脫敏 DOM 錯誤日誌 `errors.jsonl`、Lexical 新版輸入框 `@應用名` 辨識與訪客頁登入檢查修正）
-- **核心合併版本**：個人分叉 PR #2–#12（涵蓋兩波功能整合、實戰穩定度修補、品質審查加固、三批全倉體檢優化、單路超時寫檔攔截與上游 `v0.8.3` 同步）
+- **核心合併版本**：個人分叉 PR #2–#13（涵蓋兩波功能整合、實戰穩定度修補、品質審查加固、三批全倉體檢優化、單路超時寫檔攔截、上游 `v0.8.3` 同步，以及工具遙測、本機 `/ui` 即時進度面板與改檔自動化強化）
 - **外部依賴變動**：**0 個新增第三方套件**，並主動精簡移除 **14 個**不再需要的套件（完全純 Rust 實作，零額外執行環境依賴）
 
 ---
@@ -62,6 +62,15 @@
 | 單檔搜尋去重與移除舊搜尋套件（PR #8） | 讓 `code_search` 共用 `batch_search` 的逐行比對與上下文展開核心，刪除重複的搜尋接收器，並從 `Cargo.toml` 與 `Cargo.lock` 移除 `grep-regex`、`grep-searcher` 及其 7 個間接依賴（共精簡 9 個套件）。 | `src/tools/read.rs`、`src/tools/batch_search.rs`、`Cargo.toml`、`Cargo.lock`、`docs/reference.md` |
 | `tokio` 依賴瘦身與搜尋提早截斷優化（PR #9） | 將 `tokio` 從全開（`full`）收斂為實際使用的 10 項功能，再於 `Cargo.lock` 移除 `parking_lot` 等 5 個無用套件；同時優化搜尋核心達上限即停掃、上下文改用零複製切片並依回應容量限制單檔展開量。 | `Cargo.toml`、`Cargo.lock`、`src/tools/batch_search.rs`、`src/tools/read.rs`、`FORK_CHANGES.md` |
 | 單路超時／取消後孤兒寫檔硬攔截（PR #10） | 修補單路委派進入超時（`TimedOut`）、取消（`Cancelled`）或限流（`RateLimited`）終態後，網頁端後續改檔仍被放行的漏洞：不論呼叫端是否附帶任務編號，一律由閘道直接攔截寫入與執行型工具，直到新任務啟動為止（不影響唯讀檢視與正常結案後的手動操作）。 | `src/task_bus.rs`、`src/tools/mod.rs`、`src/tools/tests.rs`、`FORK_CHANGES.md` |
+
+### 第六波：工具遙測、本機即時進度面板與改檔體驗強化（PR #13）
+
+| 項目 | 個人版新增與強化內容 | 涉及檔案（新建標註 `[新增]`） |
+|---|---|---|
+| 總說明書與多路提醒補齊 | 補齊 `SERVER_INSTRUCTIONS`（Windows／非 Windows）與多路併發提醒清單，明確引導優先使用 `batch_search`、`code_outline`（`skeleton` 模式）、`run_checks`、改檔白名單驗收與順路夾帶進度。 | `src/tools/mod.rs`、`src/tools/exec_delegate.rs` |
+| 零開銷工具遙測與順路夾帶進度 | 擴充 `McpHeartbeat` 與 `TaskRecord`，於本機記憶體零開銷累加每個工具的呼叫次數、錯誤數、平均與最慢耗時，任務終結自動持久化至 `tasks.json`（完全向下相容舊檔）；並支援在既有 Worker 工具參數中順路夾帶可選 `progress` 步驟清單（脫敏、12 步上限、格式畸形靜默略過絕不影響工具執行）與即時追蹤改動檔案清單。 | `src/task_bus.rs`、`src/tools/mod.rs`、`src/tools/tests.rs` |
+| 本機唯讀即時進度與儀表板（`/ui`） | 新增零外部依賴的純本機唯讀監控面板（`GET /ui` 與 `GET /ui/state`），嚴格置於 `local_only` 防護下（公網 `ngrok` 轉發與非本機 `Host` 回 `403`、`POST` 回 `405`）；每 2 秒更新被動五階段進度條、已耗時／靜止警示、AI 順路步驟打勾清單、即時改動檔、高速工具佔比與歷史任務耗時明細。 | `src/main/ui.rs` `[新增]`、`src/main.rs`、`src/main/server.rs`、`src/main/tests.rs` |
+| 改檔驗收失敗自動還原與 `.ps1` 自動 BOM | 為 `safe_patch` 新增可選 `rollback_on_verify_fail` 開關（預設 `false` 保持相容），驗收失敗時在鎖內自動還原快照並記錄帳本；以 `create=true` 新建 `.ps1` 腳本時自動補上 UTF-8 BOM 防亂碼（不影響既有檔案與 `.bat`/`.cmd`）。 | `src/tools/args.rs`、`src/tools/patch.rs`、`src/tools/tests.rs`、`tests/patch_engine.rs` |
 
 ### 共用接口與個人雲端打包設定
 

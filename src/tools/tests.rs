@@ -2313,4 +2313,166 @@ mod mcp_tests {
         let host_wire = serde_json::to_value(ServerResult::from(host_claim)).unwrap();
         assert_eq!(host_wire["structuredContent"]["task_id"], submitted.task_id);
     }
+
+    #[tokio::test]
+    async fn safe_patch_rollback_on_verify_fail_restores_original_file() {
+        let directory = tempdir().unwrap();
+        let root = directory.path().join("root");
+        fs::create_dir_all(&root).unwrap();
+        let allowlist = directory.path().join("allowlist.toml");
+        fs::write(&allowlist, include_str!("../../allowlist.toml")).unwrap();
+        let target = root.join("note.txt");
+        fs::write(&target, "original\n").unwrap();
+
+        let core = AgentTools::new(&root, &allowlist).unwrap();
+        let out = core
+            .safe_patch(
+                crate::tools::SafePatchArgs {
+                    edits: vec![crate::tools::PatchEdit {
+                        path: "note.txt".into(),
+                        old_str: "original".into(),
+                        new_str: "mutated".into(),
+                        ..Default::default()
+                    }],
+                    verify: Some("cargo_check".into()),
+                    rollback_on_verify_fail: true,
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await;
+
+        assert!(out.contains("[AUTO-ROLLED BACK]"), "{out}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original\n");
+    }
+
+    #[tokio::test]
+    async fn safe_patch_create_ps1_adds_utf8_bom_but_bat_does_not() {
+        let directory = tempdir().unwrap();
+        let root = directory.path().join("root");
+        fs::create_dir_all(&root).unwrap();
+        let allowlist = directory.path().join("allowlist.toml");
+        fs::write(&allowlist, include_str!("../../allowlist.toml")).unwrap();
+
+        let core = AgentTools::new(&root, &allowlist).unwrap();
+        let out = core
+            .safe_patch(
+                crate::tools::SafePatchArgs {
+                    edits: vec![
+                        crate::tools::PatchEdit {
+                            path: "scripts/hello.ps1".into(),
+                            old_str: String::new(),
+                            new_str: "Write-Host 'hi'\n".into(),
+                            create: true,
+                            ..Default::default()
+                        },
+                        crate::tools::PatchEdit {
+                            path: "scripts/already_bom.PS1".into(),
+                            old_str: String::new(),
+                            new_str: "\u{feff}Write-Host 'ok'\n".into(),
+                            create: true,
+                            ..Default::default()
+                        },
+                        crate::tools::PatchEdit {
+                            path: "scripts/run.bat".into(),
+                            old_str: String::new(),
+                            new_str: "@echo off\r\necho hi\r\n".into(),
+                            create: true,
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await;
+
+        assert!(out.starts_with("[SNAPSHOT]"), "{out}");
+        let ps1_bytes = fs::read(root.join("scripts/hello.ps1")).unwrap();
+        assert!(ps1_bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "{ps1_bytes:?}");
+        let already_bom = fs::read(root.join("scripts/already_bom.PS1")).unwrap();
+        assert!(already_bom.starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert!(
+            !already_bom[3..].starts_with(&[0xEF, 0xBB, 0xBF]),
+            "must not double-add UTF-8 BOM"
+        );
+        let bat_bytes = fs::read(root.join("scripts/run.bat")).unwrap();
+        assert!(!bat_bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "{bat_bytes:?}");
+    }
+
+    #[tokio::test]
+    async fn call_tool_piggybacks_progress_and_ignores_malformed_progress() {
+        use crate::local_request::RequestRole;
+
+        let (_dir, server, bus) = delegate_server();
+        let submitted = bus
+            .submit_task(
+                serde_json::from_value::<SubmitTaskRequest>(serde_json::json!({
+                    "prompt": "Verify piggybacked progress"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        bus.claim_pending_task(Some(&submitted.task_id)).unwrap();
+
+        let mut args = serde_json::Map::new();
+        args.insert(
+            "task_id".into(),
+            serde_json::Value::String(submitted.task_id.clone()),
+        );
+        args.insert(
+            "progress".into(),
+            serde_json::json!({
+                "title": "Build phase",
+                "focus": "Updating task bus",
+                "steps": [
+                    { "title": "Inspect code", "status": "done" },
+                    { "title": "Patch files", "status": "in_progress" }
+                ]
+            }),
+        );
+        let ok_res = server
+            .guarded_call_as(
+                CallToolRequestParams::new("workspace_snapshot").with_arguments(args),
+                CancellationToken::new(),
+                RequestRole::Worker,
+            )
+            .await
+            .unwrap();
+        let ok_wire = serde_json::to_value(ServerResult::from(ok_res)).unwrap();
+        assert_ne!(ok_wire["isError"], true, "{ok_wire}");
+
+        let snap = bus.get_task(&submitted.task_id).unwrap();
+        let progress = snap
+            .mcp_heartbeat
+            .progress
+            .as_ref()
+            .expect("progress recorded in heartbeat");
+        assert_eq!(progress.title.as_deref(), Some("Build phase"));
+        assert_eq!(progress.focus.as_deref(), Some("Updating task bus"));
+        assert_eq!(progress.steps.len(), 2);
+        assert_eq!(progress.steps[0].status, "done");
+        assert_eq!(progress.steps[1].status, "in_progress");
+
+        // Malformed progress must never fail the real tool call.
+        let mut bad_args = serde_json::Map::new();
+        bad_args.insert(
+            "task_id".into(),
+            serde_json::Value::String(submitted.task_id.clone()),
+        );
+        bad_args.insert(
+            "progress".into(),
+            serde_json::Value::String("not-an-object".into()),
+        );
+        let bad_res = server
+            .guarded_call_as(
+                CallToolRequestParams::new("workspace_snapshot").with_arguments(bad_args),
+                CancellationToken::new(),
+                RequestRole::Worker,
+            )
+            .await
+            .unwrap();
+        let bad_wire = serde_json::to_value(ServerResult::from(bad_res)).unwrap();
+        assert_ne!(bad_wire["isError"], true, "{bad_wire}");
+    }
 }
