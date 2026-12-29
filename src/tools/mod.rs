@@ -165,7 +165,7 @@ fn applied_safe_patch_paths(requested: &[String], response_text: &str) -> Vec<St
             if !was_skipped {
                 return true;
             }
-            diff_paths.iter().any(|dp| *dp == norm)
+            diff_paths.contains(&norm)
         })
         .cloned()
         .collect()
