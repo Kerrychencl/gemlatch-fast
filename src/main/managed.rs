@@ -45,7 +45,7 @@ fn internal(message: impl std::fmt::Display) -> HttpError {
 }
 
 fn normalize_overlap_path(path: &Path) -> String {
-    let stripped = strip_verbatim_prefix(path.to_path_buf());
+    let stripped = strip_verbatim_prefix(path);
     let raw = stripped.to_string_lossy().replace('\\', "/");
     let trimmed = raw.trim_end_matches('/');
     let normalized = if trimmed.is_empty() && !raw.is_empty() {
