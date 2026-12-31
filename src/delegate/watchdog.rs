@@ -960,7 +960,8 @@ pub(super) async fn prepare_delegate(
                     && opts.batch_id.is_none()
                 {
                     auto_concurrent_attempted = true;
-                    original_conflict_err = Some(classify_http_error(&err, "failed to submit task"));
+                    original_conflict_err =
+                        Some(classify_http_error(&err, "failed to submit task"));
                     opts.allow_concurrent = true;
                     opts.require_task_id = true;
                     submit_payload["allow_concurrent"] = Value::Bool(true);
@@ -3464,7 +3465,11 @@ mod tests {
         assert!(!check(&busy_baseline, &probe, true));
     }
 
-    fn base_test_delegate_options(port: u16, cdp_port: u16, workspace: Option<PathBuf>) -> DelegateOptions {
+    fn base_test_delegate_options(
+        port: u16,
+        cdp_port: u16,
+        workspace: Option<PathBuf>,
+    ) -> DelegateOptions {
         DelegateOptions {
             prompt: "test task".into(),
             constraints: Vec::new(),
@@ -3611,7 +3616,10 @@ mod tests {
             l.local_addr().unwrap().port()
         };
         let opts = base_test_delegate_options(port, closed_cdp, Some(root_b.clone()));
-        let err = prepare_delegate(opts).await.err().expect("CDP port is closed");
+        let err = prepare_delegate(opts)
+            .await
+            .err()
+            .expect("CDP port is closed");
         server.abort();
 
         assert_eq!(
@@ -3620,7 +3628,11 @@ mod tests {
             "should finish task submission before reaching CDP: {err:?}"
         );
         let log = submits.lock().unwrap();
-        assert_eq!(log.len(), 2, "expected 1 overlap retry then success: {log:?}");
+        assert_eq!(
+            log.len(),
+            2,
+            "expected 1 overlap retry then success: {log:?}"
+        );
         assert_eq!(log[0]["allow_concurrent"], json!(true));
         assert_eq!(log[1]["allow_concurrent"], json!(true));
         assert_eq!(log[1]["require_task_id"], json!(true));
@@ -3670,7 +3682,10 @@ mod tests {
             l.local_addr().unwrap().port()
         };
         let opts = base_test_delegate_options(port, closed_cdp, None);
-        let err = prepare_delegate(opts).await.err().expect("CDP port is closed");
+        let err = prepare_delegate(opts)
+            .await
+            .err()
+            .expect("CDP port is closed");
         server.abort();
 
         assert_eq!(

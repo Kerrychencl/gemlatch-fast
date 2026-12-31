@@ -358,12 +358,8 @@ impl AgentTools {
                     } else {
                         self.missing_file_error(&edit.path, error)
                     };
-                    let notice = self.format_skipped_notice(
-                        &edit.path,
-                        None,
-                        &apply_err,
-                        &mut redacted,
-                    );
+                    let notice =
+                        self.format_skipped_notice(&edit.path, None, &apply_err, &mut redacted);
                     skipped.push(notice);
                 }
             }
@@ -521,8 +517,8 @@ impl AgentTools {
         let index = match indices.get(&path).copied() {
             Some(index) => index,
             None => {
-                let original = read_text(&path)
-                    .map_err(|error| self.missing_file_error(&edit.path, error))?;
+                let original =
+                    read_text(&path).map_err(|error| self.missing_file_error(&edit.path, error))?;
                 let permissions = fs::metadata(&path)
                     .map_err(|error| EditApplyError::unredacted_msg(error.to_string()))?
                     .permissions();
@@ -982,14 +978,15 @@ fn score_filename_similarity(
     candidate_lower: &str,
     same_parent: bool,
 ) -> Option<u32> {
-    let stem_a = target_lower.rsplit_once('.').map_or(target_lower, |(s, _)| s);
+    let stem_a = target_lower
+        .rsplit_once('.')
+        .map_or(target_lower, |(s, _)| s);
     let stem_b = candidate_lower
         .rsplit_once('.')
         .map_or(candidate_lower, |(s, _)| s);
     let base = if candidate_lower == target_lower {
         1000
-    } else if candidate_lower.starts_with(target_lower)
-        || target_lower.starts_with(candidate_lower)
+    } else if candidate_lower.starts_with(target_lower) || target_lower.starts_with(candidate_lower)
     {
         800
     } else if stem_a.len() >= 2 && stem_a == stem_b {
