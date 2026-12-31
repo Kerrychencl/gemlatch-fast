@@ -335,6 +335,8 @@ pub struct DelegateOptions {
     #[serde(default)]
     pub require_task_id: bool,
     #[serde(default)]
+    pub wait_if_busy: bool,
+    #[serde(default)]
     pub base_head: Option<String>,
     #[serde(default)]
     pub launch_stagger_ms: u64,

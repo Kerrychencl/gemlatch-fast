@@ -268,6 +268,7 @@ pub(super) async fn run_cross_review(
             .map(|_| primary_report.task_id.clone()),
         allow_concurrent: primary_opts.allow_concurrent,
         require_task_id: primary_opts.require_task_id,
+        wait_if_busy: false,
         base_head: None,
         launch_stagger_ms: 0,
         cancel_token: primary_opts.cancel_token.clone(),

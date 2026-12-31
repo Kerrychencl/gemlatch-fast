@@ -1993,6 +1993,7 @@ fn build_item_delegate_options(
         lease_owner: None,
         allow_concurrent,
         require_task_id: allow_concurrent,
+        wait_if_busy: false,
         base_head: pinned_base_head.map(str::to_owned),
         launch_stagger_ms,
         cancel_token,

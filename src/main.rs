@@ -427,6 +427,7 @@ async fn main() {
                 lease_owner: None,
                 allow_concurrent: args.concurrent,
                 require_task_id: args.concurrent,
+                wait_if_busy: args.wait_if_busy,
                 base_head: None,
                 launch_stagger_ms,
                 cancel_token: None,

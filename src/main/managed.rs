@@ -44,6 +44,39 @@ fn internal(message: impl std::fmt::Display) -> HttpError {
     error(StatusCode::INTERNAL_SERVER_ERROR, "runtime_error", message)
 }
 
+fn normalize_overlap_path(path: &Path) -> String {
+    let stripped = strip_verbatim_prefix(path);
+    let raw = stripped.to_string_lossy().replace('\\', "/");
+    let trimmed = raw.trim_end_matches('/');
+    let normalized = if trimmed.is_empty() && !raw.is_empty() {
+        "/"
+    } else {
+        trimmed
+    };
+    if cfg!(windows) {
+        normalized.to_ascii_lowercase()
+    } else {
+        normalized.to_owned()
+    }
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    let na = normalize_overlap_path(a);
+    let nb = normalize_overlap_path(b);
+    if na.is_empty() || nb.is_empty() {
+        return false;
+    }
+    na == nb
+        || na == "/"
+        || nb == "/"
+        || na
+            .strip_prefix(&nb)
+            .is_some_and(|rest| rest.starts_with('/'))
+        || nb
+            .strip_prefix(&na)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 pub(super) fn workspace_conflict(message: impl std::fmt::Display) -> HttpError {
     error(StatusCode::CONFLICT, "workspace_conflict", message)
 }
@@ -133,6 +166,23 @@ impl WorkspaceManager {
         candidate: &Path,
         read_only: bool,
     ) -> HttpResult<PathBuf> {
+        self.validate_workspace_root_inner(candidate, read_only, false)
+    }
+
+    fn validate_local_task_workspace_root(
+        &self,
+        candidate: &Path,
+        read_only: bool,
+    ) -> HttpResult<PathBuf> {
+        self.validate_workspace_root_inner(candidate, read_only, true)
+    }
+
+    fn validate_workspace_root_inner(
+        &self,
+        candidate: &Path,
+        read_only: bool,
+        allow_local_cross_workspace: bool,
+    ) -> HttpResult<PathBuf> {
         if candidate.as_os_str().is_empty() || !candidate.is_dir() {
             return Err(error(
                 StatusCode::BAD_REQUEST,
@@ -206,7 +256,7 @@ impl WorkspaceManager {
         if canonical == current.root() {
             return Ok(canonical);
         }
-        if self.unrestricted_fs {
+        if self.unrestricted_fs || allow_local_cross_workspace {
             return Ok(canonical);
         }
         if read_only
@@ -223,6 +273,21 @@ impl WorkspaceManager {
             "workspace_root_forbidden",
             "cross-workspace batch submission requires --unrestricted-fs or an allowed root",
         ))
+    }
+
+    fn active_workspace_overlaps(&self, bus: &gemlatch::task_bus::TaskBus, target: &Path) -> bool {
+        let active_ids = bus.active_task_ids();
+        if active_ids.is_empty() {
+            return false;
+        }
+        let fallback_root = self.current_tools().root().to_path_buf();
+        let task_tools = self.task_tools.read().expect("task_tools lock");
+        active_ids.iter().any(|task_id| {
+            let active_root = task_tools
+                .get(task_id)
+                .map_or(fallback_root.as_path(), |tools| tools.root());
+            paths_overlap(active_root, target)
+        })
     }
 
     pub(super) async fn submit_task(&self, mut req: SubmitTaskRequest) -> HttpResult<Value> {
@@ -321,7 +386,11 @@ impl WorkspaceManager {
         };
         let is_read_only = req.template.is_some_and(TaskTemplate::is_read_only);
         let effective_root = if let Some(expected) = &req.workspace_root {
-            let validated = self.validate_batch_workspace_root(expected, is_read_only)?;
+            let validated = if req.batch_id.is_some() {
+                self.validate_batch_workspace_root(expected, is_read_only)?
+            } else {
+                self.validate_local_task_workspace_root(expected, is_read_only)?
+            };
             if let Some(batch) = &batch_checkpoint {
                 let item_root = req
                     .batch_index
@@ -353,6 +422,8 @@ impl WorkspaceManager {
             (task_bus_status(&e), Json(json!({"error": text})))
         };
 
+        let cross_workspace = effective_root != current.root();
+
         if req.allow_concurrent {
             req.require_task_id = true;
             if req.force {
@@ -362,7 +433,12 @@ impl WorkspaceManager {
                     "force cannot be combined with allow_concurrent",
                 ));
             }
-            if !is_read_only && !req.managed.as_ref().is_some_and(|m| m.isolate) {
+            let isolated_by_distinct_workspace = (cross_workspace || bus.active_task_count() > 0)
+                && !self.active_workspace_overlaps(&bus, &effective_root);
+            if !is_read_only
+                && !req.managed.as_ref().is_some_and(|m| m.isolate)
+                && !isolated_by_distinct_workspace
+            {
                 return Err(error(
                     StatusCode::BAD_REQUEST,
                     "invalid_isolation",
@@ -403,10 +479,10 @@ impl WorkspaceManager {
                     .map_or(effective_root.as_path(), |lease| {
                         lease.active_root.as_path()
                     });
-                let mut tools = self
-                    .build_tools(root)
-                    .map_err(internal)?
-                    .with_shell_exec(false);
+                let mut tools = self.build_tools(root).map_err(internal)?;
+                if is_read_only {
+                    tools = tools.with_shell_exec(false);
+                }
                 if let Some(isolation) = review_lease
                     .as_ref()
                     .and_then(|lease| lease.isolation.as_ref())
@@ -531,7 +607,6 @@ impl WorkspaceManager {
             return prepared;
         }
 
-        let cross_workspace = effective_root != current.root();
         if cross_workspace {
             req.require_task_id = true;
         }
@@ -2905,5 +2980,68 @@ mod recovery_tests {
             started.elapsed()
         );
         assert_eq!(bus.active_task_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn concurrent_write_in_distinct_workspace_succeeds_without_worktree() {
+        let (_temp, manager, _root) = git_fixture();
+        assert!(!manager.unrestricted_fs);
+        let other_dir = tempfile::tempdir().unwrap();
+        let other_root = std::fs::canonicalize(other_dir.path()).unwrap();
+
+        let first_req: SubmitTaskRequest = serde_json::from_value(json!({
+            "prompt": "primary task in main workspace"
+        }))
+        .unwrap();
+        let first_resp = manager.submit_task(first_req).await.unwrap();
+        let first_id = first_resp["task_id"].as_str().unwrap().to_owned();
+
+        let second_req: SubmitTaskRequest = serde_json::from_value(json!({
+            "prompt": "concurrent write in second workspace",
+            "allow_concurrent": true,
+            "managed": null,
+            "workspace_root": other_root.display().to_string(),
+        }))
+        .unwrap();
+        let second_resp = manager.submit_task(second_req).await.unwrap();
+        let second_id = second_resp["task_id"].as_str().unwrap().to_owned();
+        assert_ne!(first_id, second_id);
+
+        let bound_root = manager
+            .task_tools
+            .read()
+            .unwrap()
+            .get(&second_id)
+            .expect("second task must have bound tools")
+            .root()
+            .to_path_buf();
+        assert_eq!(bound_root, other_root);
+    }
+
+    #[tokio::test]
+    async fn concurrent_write_in_overlapping_workspace_still_rejected() {
+        let (_temp, manager, root) = git_fixture();
+        assert!(!manager.unrestricted_fs);
+        let sub_dir = root.join("sub");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+
+        let first_req: SubmitTaskRequest = serde_json::from_value(json!({
+            "prompt": "primary task in main workspace"
+        }))
+        .unwrap();
+        manager.submit_task(first_req).await.unwrap();
+
+        for target in [&root, &sub_dir] {
+            let req: SubmitTaskRequest = serde_json::from_value(json!({
+                "prompt": "overlapping write",
+                "allow_concurrent": true,
+                "managed": null,
+                "workspace_root": target.display().to_string(),
+            }))
+            .unwrap();
+            let (status, Json(body)) = manager.submit_task(req).await.unwrap_err();
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(body["error"], "invalid_isolation", "{body}");
+        }
     }
 }

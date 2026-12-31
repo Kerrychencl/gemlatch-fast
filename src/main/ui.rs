@@ -15,6 +15,8 @@ use super::server::LocalAppState;
 
 const UI_TASK_LIMIT: usize = 12;
 const UI_PROMPT_PREVIEW_BYTES: usize = 160;
+const UI_PROMPT_SUMMARY_BYTES: usize = 140;
+const UI_PROMPT_FULL_BYTES: usize = 4096;
 const UI_RECENT_TOOLS_LIMIT: usize = 10;
 
 pub(super) fn routes() -> Router<LocalAppState> {
@@ -54,6 +56,8 @@ async fn ui_state(State(state): State<LocalAppState>) -> Json<Value> {
     let mut total_errors = 0u64;
     let mut fast_tool_calls = 0u64;
     let mut legacy_search_calls = 0u64;
+    let mut completed_elapsed_sum = 0u64;
+    let mut completed_elapsed_count = 0u64;
     let mut agg_by_tool: BTreeMap<String, ToolUsageStat> = BTreeMap::new();
 
     if let Some(bus) = &bus {
@@ -89,6 +93,14 @@ async fn ui_state(State(state): State<LocalAppState>) -> Json<Value> {
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                 .unwrap_or(now_dt);
             let elapsed_sec = seconds_between(Some(&snap.task.created_at), end_dt);
+            if matches!(
+                snap.task.status,
+                TaskStatus::Completed | TaskStatus::CompletedUnreported
+            ) && let Some(sec) = elapsed_sec
+            {
+                completed_elapsed_sum = completed_elapsed_sum.saturating_add(sec);
+                completed_elapsed_count = completed_elapsed_count.saturating_add(1);
+            }
             let idle_sec = if snap.task.status.is_terminal() {
                 None
             } else {
@@ -112,14 +124,25 @@ async fn ui_state(State(state): State<LocalAppState>) -> Json<Value> {
                 .len()
                 .saturating_sub(UI_RECENT_TOOLS_LIMIT);
             let recent_tools = &snap.mcp_heartbeat.recent_tools[recent_start..];
-            let prompt_preview =
-                truncate_utf8(snap.task.prompt.trim(), UI_PROMPT_PREVIEW_BYTES, "...");
+            let prompt_trimmed = snap.task.prompt.trim();
+            let prompt_preview = truncate_utf8(prompt_trimmed, UI_PROMPT_PREVIEW_BYTES, "...");
+            let prompt_summary = summarize_prompt(prompt_trimmed);
+            let prompt_full = truncate_utf8(prompt_trimmed, UI_PROMPT_FULL_BYTES, "...");
+            let prompt_normalized = prompt_trimmed
+                .trim_start_matches(|ch: char| matches!(ch, '#' | '-' | '*') || ch.is_whitespace())
+                .trim();
+            let prompt_truncated = prompt_trimmed.contains('\n')
+                || prompt_normalized.len() > prompt_summary.len()
+                || prompt_trimmed.len() > UI_PROMPT_FULL_BYTES;
 
             task_views.push(json!({
                 "task_id": snap.task.task_id,
                 "status": snap.task.status,
                 "phase": phase,
                 "prompt_preview": prompt_preview,
+                "prompt_summary": prompt_summary,
+                "prompt_full": prompt_full,
+                "prompt_truncated": prompt_truncated,
                 "created_at": snap.task.created_at,
                 "claimed_at": snap.task.claimed_at,
                 "completed_at": snap.task.completed_at,
@@ -136,6 +159,8 @@ async fn ui_state(State(state): State<LocalAppState>) -> Json<Value> {
             }));
         }
     }
+
+    let avg_completed_sec = completed_elapsed_sum.checked_div(completed_elapsed_count);
 
     let mut by_tool: Vec<(String, ToolUsageStat)> = agg_by_tool.into_iter().collect();
     by_tool.sort_by(|a, b| b.1.calls.cmp(&a.1.calls).then_with(|| a.0.cmp(&b.0)));
@@ -167,9 +192,23 @@ async fn ui_state(State(state): State<LocalAppState>) -> Json<Value> {
             "total_errors": total_errors,
             "fast_tool_calls": fast_tool_calls,
             "legacy_search_calls": legacy_search_calls,
+            "avg_completed_sec": avg_completed_sec,
             "by_tool": by_tool_json,
         },
     }))
+}
+
+fn summarize_prompt(prompt: &str) -> String {
+    let first_line = prompt
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let cleaned = first_line
+        .trim_start_matches(|ch: char| matches!(ch, '#' | '-' | '*') || ch.is_whitespace())
+        .trim();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_utf8(&collapsed, UI_PROMPT_SUMMARY_BYTES, "...")
 }
 
 fn is_fast_tool(tool: &str) -> bool {
@@ -513,6 +552,7 @@ button { font: inherit; color: inherit; }
 }
 .metric-val.ok { color: var(--ok); }
 .metric-val.accent { color: var(--accent); }
+.metric-val.warn-text { color: var(--warn); }
 .metric-val.err { color: var(--danger); }
 .metric-sub {
   font-size: var(--fs-xs);
@@ -627,6 +667,36 @@ button { font: inherit; color: inherit; }
   max-width: 65ch;
   white-space: pre-wrap;
   word-break: break-word;
+}
+.prompt-more {
+  margin: -6px 0 12px;
+  font-size: var(--fs-xs);
+}
+.prompt-more summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+  user-select: none;
+}
+.prompt-full {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--r-control);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 280px;
+  overflow: auto;
+}
+.tool-raw {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  color: var(--ink-muted);
+  margin-left: 6px;
 }
 
 .stages {
@@ -775,7 +845,6 @@ button { font: inherit; color: inherit; }
   gap: 6px;
 }
 .hist-tool {
-  font-family: var(--font-mono);
   font-size: var(--fs-xs);
   padding: 3px 8px;
   border-radius: 5px;
@@ -905,14 +974,14 @@ tbody th { font-weight: 600; }
         <div class="metric-sub">每 2 秒同步</div>
       </div>
       <div>
-        <div class="metric-label">高速工具佔比</div>
-        <div id="kpi-fast-ratio" class="metric-val accent tnum">-</div>
-        <div id="kpi-fast-detail" class="metric-sub">批次／大綱／平行檢查</div>
+        <div class="metric-label">工具成功率</div>
+        <div id="kpi-success-rate" class="metric-val tnum">-</div>
+        <div id="kpi-success-detail" class="metric-sub">成功 0 · 失敗 0</div>
       </div>
       <div>
         <div class="metric-label">累計呼叫</div>
         <div id="kpi-total-calls" class="metric-val tnum">0</div>
-        <div id="kpi-total-errors" class="metric-sub">錯誤 0</div>
+        <div id="kpi-total-sub" class="metric-sub">高速批次 0 次</div>
       </div>
     </div>
   </section>
@@ -1003,6 +1072,26 @@ tbody th { font-weight: 600; }
     pending: "待辦"
   };
   const FAST_TOOLS = new Set(["batch_search", "code_outline", "run_checks", "batch_read"]);
+  const TOOL_LABEL = {
+    batch_read: "批次讀檔",
+    batch_search: "批次搜尋",
+    code_outline: "檔案大綱",
+    code_search: "單次搜尋",
+    code_context: "語境定位",
+    workspace_snapshot: "專案概況",
+    git_diff: "檢視差異",
+    safe_patch: "修改檔案",
+    rollback_last: "還原修改",
+    run_checks: "自動驗證",
+    scoped_exec: "執行指令",
+    shell_exec: "終端指令",
+    shell_task: "背景指令",
+    get_pending_task: "領取任務",
+    report_task_done: "回報完成",
+    read_image: "讀取圖片",
+    workspace_switch: "切換工作區"
+  };
+  const toolLabel = (name) => TOOL_LABEL[name] || name || "-";
 
   const el = (tag, cls, text) => {
     const node = document.createElement(tag);
@@ -1123,17 +1212,41 @@ tbody th { font-weight: 600; }
     return box;
   };
 
-  const renderActiveTask = (task) => {
+  const appendPromptBlock = (parent, task, keyPrefix, openPromptIds) => {
+    const summary = task.prompt_summary || task.prompt_preview || "";
+    const full = task.prompt_full || "";
+    if (summary) {
+      parent.appendChild(el("p", "prompt", summary));
+    }
+    const needsMore = Boolean(full) && Boolean(task.prompt_truncated);
+    if (needsMore) {
+      const pid = keyPrefix + ":" + (task.task_id || "");
+      const det = el("details", "prompt-more");
+      det.dataset.promptId = pid;
+      if (openPromptIds.has(pid)) det.open = true;
+      det.appendChild(el("summary", "", "展開完整任務說明"));
+      const fullBox = el("div", "prompt-full", full);
+      fullBox.dataset.scrollId = "prompt:" + pid;
+      det.appendChild(fullBox);
+      parent.appendChild(det);
+    }
+  };
+
+  const renderActiveTask = (task, openPromptIds) => {
     const row = el("div", "item-row");
     const head = el("div", "row-head");
     head.appendChild(el("span", phaseTagClass(task.phase), phaseText(task.phase, task.status)));
     head.appendChild(el("strong", "mono-title", task.task_id || "-"));
 
     const right = el("div", "meta-right tnum");
-    right.appendChild(el("span", "", "耗時 " + fmtSec(task.elapsed_sec)));
+    const elapsedEl = el("span", "", "耗時 " + fmtSec(task.elapsed_sec));
+    if (task.task_id) elapsedEl.dataset.elapsedFor = task.task_id;
+    right.appendChild(elapsedEl);
     if (task.idle_sec !== null && task.idle_sec !== undefined) {
       const idleCls = task.idle_sec >= 60 ? "warn-text" : "";
-      right.appendChild(el("span", idleCls, "靜止 " + fmtSec(task.idle_sec)));
+      const idleEl = el("span", idleCls, "靜止 " + fmtSec(task.idle_sec));
+      if (task.task_id) idleEl.dataset.idleFor = task.task_id;
+      right.appendChild(idleEl);
     }
     if (task.in_flight_calls > 0) {
       right.appendChild(el("span", "tag accent", "執行中 " + task.in_flight_calls));
@@ -1141,9 +1254,7 @@ tbody th { font-weight: 600; }
     head.appendChild(right);
     row.appendChild(head);
 
-    if (task.prompt_preview) {
-      row.appendChild(el("p", "prompt", task.prompt_preview));
-    }
+    appendPromptBlock(row, task, "active", openPromptIds);
     row.appendChild(renderStages(task.phase));
 
     if (task.progress && (task.progress.title || task.progress.focus || (task.progress.steps && task.progress.steps.length))) {
@@ -1180,11 +1291,19 @@ tbody th { font-weight: 600; }
       const block = el("div", "sub-block");
       block.appendChild(el("div", "sub-label", "最近工具紀錄"));
       const stream = el("div", "tool-stream");
+      if (task.task_id) stream.dataset.scrollId = "tools:" + task.task_id;
       task.recent_tools.slice().reverse().forEach((tr) => {
         const item = el("div", "tool-item");
         const left = el("div", "tool-item-left");
         left.appendChild(el("span", tr.ok ? "tag ok" : "tag danger", tr.ok ? "成功" : "失敗"));
-        left.appendChild(el("span", "mono", tr.tool || "-"));
+        const rawName = tr.tool || "-";
+        const zhName = toolLabel(rawName);
+        const nameWrap = el("span");
+        nameWrap.appendChild(document.createTextNode(zhName));
+        if (zhName !== rawName) {
+          nameWrap.appendChild(el("span", "tool-raw", rawName));
+        }
+        left.appendChild(nameWrap);
         item.appendChild(left);
         item.appendChild(el("span", "meta tnum", fmtMs(tr.duration_ms || 0)));
         stream.appendChild(item);
@@ -1195,14 +1314,14 @@ tbody th { font-weight: 600; }
     return row;
   };
 
-  const renderHistoryTask = (task, isOpen) => {
+  const renderHistoryTask = (task, isOpen, keyPrefix, openPromptIds) => {
     const det = el("details", "hist-row");
     if (task.task_id) det.dataset.taskId = task.task_id;
     if (isOpen) det.open = true;
 
     const sum = el("summary");
     sum.appendChild(el("span", phaseTagClass(task.phase), phaseText(task.phase, task.status)));
-    const firstLine = (task.prompt_preview || "").split(/\r?\n/)[0].trim();
+    const firstLine = (task.prompt_summary || task.prompt_preview || "").split(/\r?\n/)[0].trim();
     sum.appendChild(el("span", "hist-title", firstLine || task.task_id || "未命名任務"));
     const calls = task.telemetry ? task.telemetry.total_calls : 0;
     const files = Array.isArray(task.touched_files) ? task.touched_files.length : 0;
@@ -1216,9 +1335,7 @@ tbody th { font-weight: 600; }
     const detail = el("div", "hist-detail");
     const stamp = fmtLocalTime(task.created_at);
     detail.appendChild(el("div", "hist-id mono", (task.task_id || "-") + (stamp ? " · " + stamp : "")));
-    if (task.prompt_preview) {
-      detail.appendChild(el("p", "prompt", task.prompt_preview));
-    }
+    appendPromptBlock(detail, task, keyPrefix, openPromptIds);
     if (Array.isArray(task.touched_files) && task.touched_files.length > 0) {
       detail.appendChild(el("div", "sub-label", "改動檔案（" + task.touched_files.length + "）"));
       const fl = el("div", "file-list");
@@ -1233,7 +1350,7 @@ tbody th { font-weight: 600; }
         const chips = el("div", "hist-tools");
         entries.forEach(([name, st]) => {
           const avg = st.calls ? Math.round((st.total_duration_ms || 0) / st.calls) : 0;
-          chips.appendChild(el("span", "hist-tool tnum", name + " ×" + st.calls + " · 均 " + fmtMs(avg)));
+          chips.appendChild(el("span", "hist-tool tnum", toolLabel(name) + " ×" + st.calls + " · 均 " + fmtMs(avg)));
         });
         wrap.appendChild(chips);
         detail.appendChild(wrap);
@@ -1249,10 +1366,18 @@ tbody th { font-weight: 600; }
         .map((node) => node.dataset.taskId)
         .filter(Boolean)
     );
+    const openPromptIds = new Set(
+      Array.from(container.querySelectorAll("details.prompt-more[open]"))
+        .map((node) => node.dataset.promptId)
+        .filter(Boolean)
+    );
     if (tasks.length === 0) {
       container.replaceChildren(el("p", "empty", "尚無歷史任務。"));
     } else {
-      container.replaceChildren(...tasks.map((t) => renderHistoryTask(t, openIds.has(t.task_id))));
+      const prefix = container.id || "hist";
+      container.replaceChildren(
+        ...tasks.map((t) => renderHistoryTask(t, openIds.has(t.task_id), prefix, openPromptIds))
+      );
     }
   };
 
@@ -1286,15 +1411,45 @@ tbody th { font-weight: 600; }
     histTabCount.hidden = historyTasks.length === 0;
 
     document.getElementById("active-meta").textContent = activeTotal > 0 ? activeTotal + " 筆執行中" : "待機中";
-    const activeKey = JSON.stringify(activeTasks);
+    const activeBox = document.getElementById("active-tasks");
+    const activeKey = JSON.stringify(
+      activeTasks.map((t) => ({
+        ...t,
+        elapsed_sec: 0,
+        idle_sec: t.idle_sec === null || t.idle_sec === undefined ? null : 0
+      }))
+    );
     if (activeKey !== lastActiveKey) {
       lastActiveKey = activeKey;
-      const activeBox = document.getElementById("active-tasks");
+      const openActivePrompts = new Set(
+        Array.from(activeBox.querySelectorAll("details.prompt-more[open]"))
+          .map((node) => node.dataset.promptId)
+          .filter(Boolean)
+      );
+      const savedScrolls = new Map();
+      activeBox.querySelectorAll("[data-scroll-id]").forEach((node) => {
+        if (node.scrollTop > 0) savedScrolls.set(node.dataset.scrollId, node.scrollTop);
+      });
       if (activeTasks.length === 0) {
         activeBox.replaceChildren(el("div", "quiet-empty", "目前沒有進行中的任務。委派任務啟動後會即時顯示於此。"));
       } else {
-        activeBox.replaceChildren(...activeTasks.map(renderActiveTask));
+        activeBox.replaceChildren(...activeTasks.map((t) => renderActiveTask(t, openActivePrompts)));
+        activeBox.querySelectorAll("[data-scroll-id]").forEach((node) => {
+          const top = savedScrolls.get(node.dataset.scrollId);
+          if (top) node.scrollTop = top;
+        });
       }
+    } else {
+      activeTasks.forEach((t) => {
+        if (!t.task_id) return;
+        const eEl = activeBox.querySelector('[data-elapsed-for="' + CSS.escape(t.task_id) + '"]');
+        if (eEl) eEl.textContent = "耗時 " + fmtSec(t.elapsed_sec);
+        const iEl = activeBox.querySelector('[data-idle-for="' + CSS.escape(t.task_id) + '"]');
+        if (iEl && t.idle_sec !== null && t.idle_sec !== undefined) {
+          iEl.textContent = "靜止 " + fmtSec(t.idle_sec);
+          iEl.className = t.idle_sec >= 60 ? "warn-text" : "";
+        }
+      });
     }
 
     document.getElementById("hist-count").textContent = historyTasks.length + " 筆";
@@ -1309,21 +1464,34 @@ tbody th { font-weight: 600; }
     const totalCalls = ts.total_calls || 0;
     const totalErrors = ts.total_errors || 0;
     const fastCalls = ts.fast_tool_calls || 0;
-    const legacyCalls = ts.legacy_search_calls || 0;
-    const ratio = totalCalls > 0 ? Math.round((fastCalls * 100) / totalCalls) + "%" : "-";
+    const okCalls = Math.max(0, totalCalls - totalErrors);
+    const ratePct = totalCalls > 0 ? Math.round((okCalls * 100) / totalCalls) : null;
+    const rateText = ratePct !== null ? ratePct + "%" : "-";
 
-    document.getElementById("kpi-fast-ratio").textContent = ratio;
-    document.getElementById("kpi-fast-detail").textContent =
-      totalCalls > 0 ? "高速 " + fastCalls + " · 傳統搜尋 " + legacyCalls : "尚無統計資料";
+    const rateEl = document.getElementById("kpi-success-rate");
+    rateEl.textContent = rateText;
+    if (ratePct === null) {
+      rateEl.className = "metric-val tnum";
+    } else if (ratePct >= 95) {
+      rateEl.className = "metric-val ok tnum";
+    } else if (ratePct >= 85) {
+      rateEl.className = "metric-val accent tnum";
+    } else {
+      rateEl.className = "metric-val warn-text tnum";
+    }
+    document.getElementById("kpi-success-detail").textContent =
+      "成功 " + okCalls + " · 失敗 " + totalErrors;
 
-    const totalEl = document.getElementById("kpi-total-calls");
-    totalEl.textContent = String(totalCalls);
-    const errEl = document.getElementById("kpi-total-errors");
-    errEl.textContent = totalErrors > 0 ? "錯誤 " + totalErrors + " 次" : "無錯誤";
-    errEl.className = totalErrors > 0 ? "metric-sub warn-text" : "metric-sub";
+    document.getElementById("kpi-total-calls").textContent = String(totalCalls);
+    const totalSubEl = document.getElementById("kpi-total-sub");
+    if (ts.avg_completed_sec !== null && ts.avg_completed_sec !== undefined) {
+      totalSubEl.textContent = "均任務 " + fmtSec(ts.avg_completed_sec);
+    } else {
+      totalSubEl.textContent = "高速批次 " + fastCalls + " 次";
+    }
 
     document.getElementById("tool-summary-meta").textContent =
-      "共 " + totalCalls + " 次呼叫 · 高速工具 " + fastCalls + " 次 · 傳統搜尋 " + legacyCalls + " 次";
+      "近 12 筆共 " + totalCalls + " 次呼叫 · 成功率 " + rateText;
 
     const rows = Array.isArray(ts.by_tool) ? ts.by_tool : [];
     const toolsKey = JSON.stringify(rows);
@@ -1339,9 +1507,14 @@ tbody th { font-weight: 600; }
       } else {
         tbody.replaceChildren(...rows.map((r) => {
           const tr = el("tr");
-          const nameCell = el("th", "mono");
+          const rawName = r.tool || "-";
+          const zhName = toolLabel(rawName);
+          const nameCell = el("th");
           nameCell.scope = "row";
-          nameCell.appendChild(document.createTextNode(r.tool || "-"));
+          nameCell.appendChild(document.createTextNode(zhName));
+          if (zhName !== rawName) {
+            nameCell.appendChild(el("span", "tool-raw", rawName));
+          }
           if (FAST_TOOLS.has(r.tool)) {
             nameCell.appendChild(el("span", "fast-mark", "加速"));
           }
