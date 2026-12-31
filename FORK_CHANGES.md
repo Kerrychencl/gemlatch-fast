@@ -73,6 +73,15 @@
 | 改檔驗收失敗自動還原與 `.ps1` 自動 BOM | 為 `safe_patch` 新增可選 `rollback_on_verify_fail` 開關（預設 `false` 保持相容），驗收失敗時在鎖內自動還原快照並記錄帳本；以 `create=true` 新建 `.ps1` 腳本時自動補上 UTF-8 BOM 防亂碼（不影響既有檔案與 `.bat`/`.cmd`）。 | `src/tools/args.rs`、`src/tools/patch.rs`、`src/tools/tests.rs`、`tests/patch_engine.rs` |
 | 進度、脫敏、改檔追蹤與遙測一致性修補（PR #14） | 針對第六波品質審查補齊 7 項邊界加固：部分更新 `progress` 時合併保留既有標題與步驟（忽略空白進度）；即時改動檔與進度清單於寫入與回傳雙階段統一脫敏（涵蓋金鑰輪替）；將進度與改檔追蹤收斂至實際 Worker 任務避免被本機／主控呼叫污染；改檔追蹤僅納入實際寫入的檔案（排除無變更、自動還原與跳過項）；遙測總呼叫次數與各工具加總嚴格對齊；移除不變序號的冗餘廣播並共用遙測快照組裝。 | `src/task_bus.rs`、`src/main/ui.rs`、`src/tools/mod.rs`、`src/tools/tests.rs` |
 
+### 第七波：開發體驗強化、監控頁改版與多會話並發排隊
+
+| 項目 | 個人版新增與優化內容 | 涉及檔案 |
+|---|---|---|
+| 多語言大綱描述與中文白話進度規範 | 更新 `code_outline` 描述完整列出 `src/symbols.rs` 支援語言並標明 `mode: "skeleton"`；於 Windows／非 Windows `SERVER_INSTRUCTIONS` 與 `progress` Schema 補齊 `run_checks` 僅接受 `read_only = true` 唯讀白名單（寫檔建置改用 `scoped_exec`）以及進度欄位全面以簡短繁體中文白話撰寫的引導。 | `src/tools/mod.rs` |
+| `safe_patch` 缺檔相近路徑建議與驗證提示 | 修改既有檔案遇到 `NotFound` 時，於同父目錄與有上限工作區掃描（最多 1,500 檔，略過建置／快取與敏感／受保護路徑）依檔名精確／前綴／子字串／字根與編輯距離提供最多 3 筆脫敏相對路徑建議（`Did you mean: ...?`）；驗證 preset 未標記 `read_only` 時附上 `scoped_exec` 與 `allowlist.toml` 提示，並補齊單元測試。 | `src/tools/patch.rs`、`src/tools/tests.rs` |
+| 本機 `/ui` 儀表板全文展開、工具中文化與成功率 KPI | `/ui/state` 維持全部舊欄位並新增 `prompt_summary`、`prompt_full`、`prompt_truncated` 與 `tool_summary.avg_completed_sec`；前端零 `innerHTML` 維持嚴格 CSP，將 KPI 升級為「工具成功率」（`ok`/`accent`/`warn-text` 分級與成功／失敗分解）與均任務耗時，任務說明新增保留展開狀態的「展開完整任務說明」，並將最近工具、工具明細表與歷史工具 chip 全面中文化。 | `src/main/ui.rs`、`src/main/tests.rs` |
+| 雙會話跨專案並發與同專案禮貌排隊 | `WorkspaceManager` 新增路徑重疊檢查，允許不同專案目錄不開 worktree 直接並發寫入（同專案與父子目錄仍維持 `400 invalid_isolation` 嚴格保護）；委派觸發詞一律要求攜帶 `task_id` 與繁體中文白話進度；`delegate` 新增 `--wait-if-busy` 與跨專案 `409` 自動升級並發、同專案忙碌排隊等待，並於 `dispatch-delegate.ps1` 預設啟用（可加 `-NoWaitIfBusy` 關閉）。 | `src/main/managed.rs`、`src/main/cli.rs`、`src/main.rs`、`src/delegate/mod.rs`、`src/delegate/watchdog.rs`、`src/delegate/batch.rs`、`src/delegate/review.rs`、`examples/dispatch-delegate.ps1` |
+
 ### 共用接口與個人雲端打包設定
 
 - **共用註冊與測試對齊**：`src/lib.rs`、`src/tools/args.rs`、`src/tools/mod.rs`、`src/tools/tests.rs`、`tests/{core_tools,delegate_bus,enhancements,snapshot_v065}.rs`、`tests/http_smoke.py`。

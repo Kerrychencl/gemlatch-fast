@@ -91,6 +91,8 @@ param(
 
     [switch]$Concurrent,
 
+    [switch]$NoWaitIfBusy,
+
     [string[]]$AllowWrite = @(),
 
     [string[]]$ForbidWrite = @()
@@ -455,6 +457,9 @@ if ($isBatch) {
     }
     if ($Force) {
         $baseArgs += '--force'
+    }
+    if (-not $Force -and -not $NoWaitIfBusy) {
+        $baseArgs += '--wait-if-busy'
     }
     if ($needsWorkspaceSwitch) {
         $baseArgs += @('--workspace', $resolvedTargetDir)

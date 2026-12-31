@@ -463,6 +463,48 @@ fn paused_before_send() -> DelegateError {
     .with_send_phase("not_sent")
 }
 
+async fn wait_for_busy_workspace(
+    opts: &DelegateOptions,
+    submit_started: Instant,
+    overall_timeout: Duration,
+    logged: &mut bool,
+) -> Result<(), DelegateError> {
+    if opts
+        .cancel_token
+        .as_ref()
+        .is_some_and(CancellationToken::is_cancelled)
+    {
+        return Err(DelegateError::new(
+            DelegateErrorKind::WorkspaceConflict,
+            "task cancelled while waiting for busy workspace",
+        )
+        .with_send_phase("not_sent"));
+    }
+    if opts
+        .dispatch_paused
+        .as_ref()
+        .is_some_and(CancellationToken::is_cancelled)
+    {
+        return Err(paused_before_send());
+    }
+    if submit_started.elapsed() >= overall_timeout {
+        return Err(DelegateError::new(
+            DelegateErrorKind::WorkspaceConflict,
+            "timed out waiting for busy workspace to become idle",
+        )
+        .with_send_phase("not_sent"));
+    }
+    if !*logged {
+        *logged = true;
+        eprintln!(
+            "[gemlatch] workspace is busy with another task; waiting up to {}s for a free slot...",
+            opts.timeout_sec
+        );
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    Ok(())
+}
+
 async fn patch_batch_item(
     opts: &DelegateOptions,
     task_id: Option<&str>,
@@ -634,6 +676,10 @@ pub(super) async fn prepare_delegate(
             ),
         ));
     }
+    let submit_started = Instant::now();
+    let overall_timeout = Duration::from_secs(opts.timeout_sec.max(1));
+    let mut busy_wait_logged = false;
+    let mut workspace_auto_upgraded = false;
     let mut workspace_root = health.root.map(PathBuf::from);
     if let Some(target_ws) = &opts.workspace {
         let canonical_target = match fs::canonicalize(target_ws) {
@@ -667,30 +713,57 @@ pub(super) async fn prepare_delegate(
             if opts.allow_concurrent || opts.batch_id.is_some() {
                 workspace_root = Some(canonical_target);
             } else {
-                match post_json::<Value>(
-                    opts.port,
-                    "/local/workspace",
-                    &json!({ "root": canonical_target.display().to_string() }),
-                    Duration::from_secs(5),
-                )
-                .await
-                {
-                    Ok(resp) => {
-                        let new_root = resp
-                            .get("root")
-                            .and_then(Value::as_str)
-                            .map(PathBuf::from)
-                            .unwrap_or(canonical_target);
-                        workspace_root = Some(new_root);
-                    }
-                    Err(err) => {
-                        return Err(classify_http_error(
-                            &err,
-                            &format!(
-                                "failed to switch workspace to {}",
+                loop {
+                    match post_json::<Value>(
+                        opts.port,
+                        "/local/workspace",
+                        &json!({ "root": canonical_target.display().to_string() }),
+                        Duration::from_secs(5),
+                    )
+                    .await
+                    {
+                        Ok(resp) => {
+                            let new_root = resp
+                                .get("root")
+                                .and_then(Value::as_str)
+                                .map(PathBuf::from)
+                                .unwrap_or(canonical_target);
+                            workspace_root = Some(new_root);
+                            break;
+                        }
+                        Err(LocalHttpError::HttpStatus { status: 409, .. })
+                            if !opts.force && !opts.continue_chat && opts.tab_url.is_none() =>
+                        {
+                            eprintln!(
+                                "[gemlatch] gateway is busy in another workspace; auto-upgrading to cross-workspace concurrent mode for {}",
                                 canonical_target.display()
-                            ),
-                        ));
+                            );
+                            workspace_root = Some(canonical_target);
+                            opts.allow_concurrent = true;
+                            opts.require_task_id = true;
+                            workspace_auto_upgraded = true;
+                            break;
+                        }
+                        Err(LocalHttpError::HttpStatus { status: 409, .. })
+                            if opts.wait_if_busy && !opts.force =>
+                        {
+                            wait_for_busy_workspace(
+                                &opts,
+                                submit_started,
+                                overall_timeout,
+                                &mut busy_wait_logged,
+                            )
+                            .await?;
+                        }
+                        Err(err) => {
+                            return Err(classify_http_error(
+                                &err,
+                                &format!(
+                                    "failed to switch workspace to {}",
+                                    canonical_target.display()
+                                ),
+                            ));
+                        }
                     }
                 }
             }
@@ -722,7 +795,9 @@ pub(super) async fn prepare_delegate(
             .as_ref()
             .map_err(|err| classify_http_error(err, "failed to fetch workspace policy"))?;
         let policy = AttachmentPolicy {
-            workspace_root: PathBuf::from(&ws_info.root),
+            workspace_root: workspace_root
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(&ws_info.root)),
             read_roots: ws_info
                 .read_roots
                 .iter()
@@ -777,8 +852,8 @@ pub(super) async fn prepare_delegate(
         submit_payload["base_head"] = Value::String(base_head.clone());
     }
     let submit_timeout = Duration::from_secs(if opts.managed.is_some() { 70 } else { 10 });
-    let submit_started = Instant::now();
-    let overall_timeout = Duration::from_secs(opts.timeout_sec.max(1));
+    let mut auto_concurrent_attempted = false;
+    let mut original_conflict_err: Option<DelegateError> = None;
     let submitted = loop {
         if opts
             .cancel_token
@@ -837,6 +912,73 @@ pub(super) async fn prepare_delegate(
                     .with_send_phase("not_sent"));
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(LocalHttpError::HttpStatus {
+                status: 400,
+                ref body,
+            }) if (auto_concurrent_attempted || workspace_auto_upgraded)
+                && body.contains("invalid_isolation") =>
+            {
+                if auto_concurrent_attempted {
+                    opts.allow_concurrent = false;
+                    opts.require_task_id = false;
+                    submit_payload["allow_concurrent"] = Value::Bool(false);
+                    submit_payload["require_task_id"] = Value::Bool(false);
+                    submit_payload["wait_for_global_slot"] = Value::Bool(false);
+                }
+                let conflict = original_conflict_err.take().unwrap_or_else(|| {
+                    DelegateError::new(
+                        DelegateErrorKind::WorkspaceConflict,
+                        "workspace is busy with another active task",
+                    )
+                    .with_send_phase("not_sent")
+                });
+                if !(opts.wait_if_busy && !opts.force && opts.batch_id.is_none()) {
+                    return Err(conflict);
+                }
+                wait_for_busy_workspace(
+                    &opts,
+                    submit_started,
+                    overall_timeout,
+                    &mut busy_wait_logged,
+                )
+                .await?;
+            }
+            Err(err @ LocalHttpError::HttpStatus { status: 409, .. })
+                if !matches!(
+                    &err,
+                    LocalHttpError::HttpStatus { body, .. }
+                        if body.contains("legacy single-task lease")
+                            || body.contains("batch checkpoint")
+                ) =>
+            {
+                if !opts.allow_concurrent
+                    && !auto_concurrent_attempted
+                    && !opts.force
+                    && !opts.continue_chat
+                    && opts.tab_url.is_none()
+                    && opts.batch_id.is_none()
+                {
+                    auto_concurrent_attempted = true;
+                    original_conflict_err = Some(classify_http_error(&err, "failed to submit task"));
+                    opts.allow_concurrent = true;
+                    opts.require_task_id = true;
+                    submit_payload["allow_concurrent"] = Value::Bool(true);
+                    submit_payload["require_task_id"] = Value::Bool(true);
+                    submit_payload["wait_for_global_slot"] = Value::Bool(true);
+                    continue;
+                }
+                if opts.wait_if_busy && !opts.force && opts.batch_id.is_none() {
+                    wait_for_busy_workspace(
+                        &opts,
+                        submit_started,
+                        overall_timeout,
+                        &mut busy_wait_logged,
+                    )
+                    .await?;
+                    continue;
+                }
+                return Err(classify_http_error(&err, "failed to submit task"));
             }
             Err(err) => return Err(classify_http_error(&err, "failed to submit task")),
         }
@@ -1606,7 +1748,14 @@ impl DelegatePage<'_> {
             trigger.push_str(&format!(
                 " IMPORTANT: Concurrent swarm mode is active. Pass task_id=\"{task_id}\" in EVERY gemlatch tool call (including workspace_snapshot, code_outline, code_search, batch_search, batch_read, git_diff, safe_patch, run_checks, scoped_exec, shell_exec, shell_task, rollback_last, read_image, and report_task_done)."
             ));
+        } else {
+            trigger.push_str(&format!(
+                " Pass task_id=\"{task_id}\" in EVERY gemlatch tool call so concurrent sessions stay isolated."
+            ));
         }
+        trigger.push_str(
+            " When attaching the optional `progress` object, write its title, focus, and step titles in concise, plain Traditional Chinese (avoid English function or file names).",
+        );
         let trigger = self.redactor.redact(TextKind::Source, &trigger);
         if opts
             .dispatch_paused
@@ -2996,9 +3145,10 @@ async fn finish_with_fallback(
 #[cfg(test)]
 mod tests {
     use super::{
-        AcceptanceDeadline, Duration, HumanBlock, Instant, McpHeartbeat, PageProbe, ReplyBaseline,
-        ReplyStability, TaskEnvelope, TaskStatus, delayed_page_receipt_observed,
-        desktop_notify_disabled, gateway_confirms_send, json,
+        AcceptanceDeadline, DelegateErrorKind, DelegateOptions, Duration, HumanBlock, Instant,
+        McpHeartbeat, PageProbe, PathBuf, ReplyBaseline, ReplyStability, TaskEnvelope, TaskStatus,
+        TaskTemplate, Value, delayed_page_receipt_observed, desktop_notify_disabled, fs,
+        gateway_confirms_send, json, prepare_delegate,
     };
 
     #[test]
@@ -3312,5 +3462,227 @@ mod tests {
             ..baseline
         };
         assert!(!check(&busy_baseline, &probe, true));
+    }
+
+    fn base_test_delegate_options(port: u16, cdp_port: u16, workspace: Option<PathBuf>) -> DelegateOptions {
+        DelegateOptions {
+            prompt: "test task".into(),
+            constraints: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            acceptance_commands: Vec::new(),
+            acceptance_cwd: None,
+            acceptance_timeout_sec: 30,
+            max_acceptance_retries: 1,
+            template: Some(TaskTemplate::Build),
+            context_files: Vec::new(),
+            auto_context: false,
+            attachments: Vec::new(),
+            attach_any: false,
+            review_feedback: None,
+            port,
+            cdp_port,
+            mention: None,
+            ui_mode: None,
+            model_source: None,
+            task_reasoning: None,
+            web_model_candidates: Vec::new(),
+            continue_chat: false,
+            tab_url: None,
+            force: false,
+            timeout_sec: 10,
+            approval_timeout_sec: 10,
+            nudge_once: false,
+            allow_text_sentinel: false,
+            format: crate::delegate::OutputFormat::Json,
+            selectors_path: None,
+            workspace,
+            report_path: None,
+            max_stdout_bytes: 3072,
+            cross_review: false,
+            review_model_candidates: Vec::new(),
+            review_timeout_sec: 10,
+            fail_on_review_blocker: false,
+            persist_session: false,
+            batch_id: None,
+            batch_index: None,
+            allowed_write_globs: Vec::new(),
+            forbidden_paths: Vec::new(),
+            managed: None,
+            detach: false,
+            lease_owner: None,
+            allow_concurrent: false,
+            require_task_id: false,
+            wait_if_busy: true,
+            base_head: None,
+            launch_stagger_ms: 0,
+            cancel_token: None,
+            dispatch_paused: None,
+        }
+    }
+
+    async fn spawn_mock_gateway(
+        handler: impl Fn(&str, &str, &str) -> (u16, String) + Send + Sync + 'static,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handler = std::sync::Arc::new(handler);
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let handler = std::sync::Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16384];
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+                    let body = req.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+                    let (status, resp_body) = handler(method, path, body);
+                    let reason = match status {
+                        200 => "OK",
+                        400 => "Bad Request",
+                        409 => "Conflict",
+                        _ => "Error",
+                    };
+                    let raw = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = stream.write_all(raw.as_bytes()).await;
+                });
+            }
+        });
+        (port, task)
+    }
+
+    #[tokio::test]
+    async fn prepare_delegate_auto_upgrades_cross_workspace_and_waits_on_target_overlap() {
+        use std::sync::{Arc, Mutex};
+
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let root_a = fs::canonicalize(dir_a.path()).unwrap();
+        let root_b = fs::canonicalize(dir_b.path()).unwrap();
+        let root_a_str = root_a.display().to_string();
+        let submits: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let submits_clone = Arc::clone(&submits);
+
+        let (port, server) = spawn_mock_gateway(move |method, path, body| match (method, path) {
+            ("GET", "/health") => (
+                200,
+                json!({ "status": "ok", "delegate": true, "root": root_a_str }).to_string(),
+            ),
+            ("POST", "/local/workspace") => (
+                409,
+                json!({ "error": "workspace_conflict", "message": "busy" }).to_string(),
+            ),
+            ("GET", "/local/workspace") => (200, json!({ "root": root_a_str }).to_string()),
+            ("POST", "/local/tasks") => {
+                let payload: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                let mut log = submits_clone.lock().unwrap();
+                log.push(payload);
+                if log.len() == 1 {
+                    (
+                        400,
+                        json!({ "error": "invalid_isolation", "message": "target busy" })
+                            .to_string(),
+                    )
+                } else {
+                    (
+                        200,
+                        json!({ "task_id": "task_cross_ok", "status": "pending", "seq": 1 })
+                            .to_string(),
+                    )
+                }
+            }
+            _ => (200, json!({ "status": "cancelled" }).to_string()),
+        })
+        .await;
+
+        let closed_cdp = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let opts = base_test_delegate_options(port, closed_cdp, Some(root_b.clone()));
+        let err = prepare_delegate(opts).await.err().expect("CDP port is closed");
+        server.abort();
+
+        assert_eq!(
+            err.kind,
+            DelegateErrorKind::CdpUnavailable,
+            "should finish task submission before reaching CDP: {err:?}"
+        );
+        let log = submits.lock().unwrap();
+        assert_eq!(log.len(), 2, "expected 1 overlap retry then success: {log:?}");
+        assert_eq!(log[0]["allow_concurrent"], json!(true));
+        assert_eq!(log[1]["allow_concurrent"], json!(true));
+        assert_eq!(log[1]["require_task_id"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn prepare_delegate_waits_when_same_workspace_busy_and_submits_after_clear() {
+        use std::sync::{Arc, Mutex};
+
+        let dir_a = tempfile::tempdir().unwrap();
+        let root_a = fs::canonicalize(dir_a.path()).unwrap();
+        let root_a_str = root_a.display().to_string();
+        let submits: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let submits_clone = Arc::clone(&submits);
+
+        let (port, server) = spawn_mock_gateway(move |method, path, body| match (method, path) {
+            ("GET", "/health") => (
+                200,
+                json!({ "status": "ok", "delegate": true, "root": root_a_str }).to_string(),
+            ),
+            ("GET", "/local/workspace") => (200, json!({ "root": root_a_str }).to_string()),
+            ("POST", "/local/tasks") => {
+                let payload: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                let concurrent = payload["allow_concurrent"].as_bool().unwrap_or(false);
+                let mut log = submits_clone.lock().unwrap();
+                log.push(concurrent);
+                match log.len() {
+                    1 => (409, json!({ "error": "task_a" }).to_string()),
+                    2 => (
+                        400,
+                        json!({ "error": "invalid_isolation", "message": "same workspace" })
+                            .to_string(),
+                    ),
+                    _ => (
+                        200,
+                        json!({ "task_id": "task_queued_ok", "status": "pending", "seq": 2 })
+                            .to_string(),
+                    ),
+                }
+            }
+            _ => (200, json!({ "status": "cancelled" }).to_string()),
+        })
+        .await;
+
+        let closed_cdp = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let opts = base_test_delegate_options(port, closed_cdp, None);
+        let err = prepare_delegate(opts).await.err().expect("CDP port is closed");
+        server.abort();
+
+        assert_eq!(
+            err.kind,
+            DelegateErrorKind::CdpUnavailable,
+            "should finish queued submission before reaching CDP: {err:?}"
+        );
+        let log = submits.lock().unwrap();
+        assert_eq!(
+            *log,
+            vec![false, true, false],
+            "expected initial single submit, concurrent probe, then reverted queued submit"
+        );
     }
 }

@@ -45,10 +45,10 @@ type ToolError = Box<dyn std::error::Error + Send + Sync>;
 type ToolResult<T> = Result<T, ToolError>;
 
 #[cfg(windows)]
-pub const SERVER_INSTRUCTIONS: &str = "This MCP server provides path-checked tools for a local Rust/TypeScript workspace. Start with workspace_snapshot or code_outline (use mode='skeleton' for large files), then prefer batch_search for multi-query recon and batch_read for targeted lines; use run_checks for parallel read-only verification. Follow BATCH_READ_TRUNCATION JSON remaining line ranges for continuation; read-only output defaults to 96 KiB (configurable). Use git_diff for full per-file working-tree/staged/base-ref patches. Combine edits into safe_patch with verify='cargo_check' (or another allowlist preset such as tsc_check or blrec_unittest) and optional rollback_on_verify_fail=true; rollback_last only undoes snapshotted patches, NOT commands. You may piggyback an optional progress object ({title, focus, steps}) on worker tool calls to update the live step checklist with zero extra round-trips. scoped_exec remains a no-shell allowlist. shell_exec is unrestricted OS shell access (PowerShell default, cmd optional), not a sandbox: obtain approval, avoid secrets in commands (logged locally), and inspect exit_code/timed_out/cancelled and the retained output tail.";
+pub const SERVER_INSTRUCTIONS: &str = "This MCP server provides path-checked tools for a local Rust/TypeScript workspace. Start with workspace_snapshot or code_outline (use mode='skeleton' for large files), then prefer batch_search for multi-query recon and batch_read for targeted lines; use run_checks for parallel read-only verification (only read_only = true presets such as cargo_check, tsc_check, blrec_unittest, py_unittest, or vitest_run are accepted; use scoped_exec for mutating build presets such as vite_build). Follow BATCH_READ_TRUNCATION JSON remaining line ranges for continuation; read-only output defaults to 96 KiB (configurable). Use git_diff for full per-file working-tree/staged/base-ref patches. Combine edits into safe_patch with verify='cargo_check' (or another allowlist preset such as tsc_check or blrec_unittest) and optional rollback_on_verify_fail=true; rollback_last only undoes snapshotted patches, NOT commands. You may piggyback an optional progress object ({title, focus, steps}) on worker tool calls to update the live step checklist with zero extra round-trips; always write progress title, focus, and step titles in concise, plain Traditional Chinese (avoid English function or file names) so operators can scan progress at a glance. scoped_exec remains a no-shell allowlist. shell_exec is unrestricted OS shell access (PowerShell default, cmd optional), not a sandbox: obtain approval, avoid secrets in commands (logged locally), and inspect exit_code/timed_out/cancelled and the retained output tail.";
 
 #[cfg(not(windows))]
-pub const SERVER_INSTRUCTIONS: &str = "This MCP server provides path-checked tools for a local Rust/TypeScript workspace. Start with workspace_snapshot or code_outline (use mode='skeleton' for large files), then prefer batch_search for multi-query recon and batch_read for targeted lines; use run_checks for parallel read-only verification. Follow BATCH_READ_TRUNCATION JSON remaining line ranges for continuation; read-only output defaults to 96 KiB (configurable). Use git_diff for full per-file working-tree/staged/base-ref patches. Combine edits into safe_patch with verify='cargo_check' (or another allowlist preset such as tsc_check or blrec_unittest) and optional rollback_on_verify_fail=true; rollback_last only undoes snapshotted patches, NOT commands. You may piggyback an optional progress object ({title, focus, steps}) on worker tool calls to update the live step checklist with zero extra round-trips. scoped_exec remains a no-shell allowlist. shell_exec is unrestricted OS shell access (Linux/Unix: sh default, powershell via pwsh optional), not a sandbox: obtain approval, avoid secrets in commands (logged locally), and inspect exit_code/timed_out/cancelled and the retained output tail.";
+pub const SERVER_INSTRUCTIONS: &str = "This MCP server provides path-checked tools for a local Rust/TypeScript workspace. Start with workspace_snapshot or code_outline (use mode='skeleton' for large files), then prefer batch_search for multi-query recon and batch_read for targeted lines; use run_checks for parallel read-only verification (only read_only = true presets such as cargo_check, tsc_check, blrec_unittest, py_unittest, or vitest_run are accepted; use scoped_exec for mutating build presets such as vite_build). Follow BATCH_READ_TRUNCATION JSON remaining line ranges for continuation; read-only output defaults to 96 KiB (configurable). Use git_diff for full per-file working-tree/staged/base-ref patches. Combine edits into safe_patch with verify='cargo_check' (or another allowlist preset such as tsc_check or blrec_unittest) and optional rollback_on_verify_fail=true; rollback_last only undoes snapshotted patches, NOT commands. You may piggyback an optional progress object ({title, focus, steps}) on worker tool calls to update the live step checklist with zero extra round-trips; always write progress title, focus, and step titles in concise, plain Traditional Chinese (avoid English function or file names) so operators can scan progress at a glance. scoped_exec remains a no-shell allowlist. shell_exec is unrestricted OS shell access (Linux/Unix: sh default, powershell via pwsh optional), not a sandbox: obtain approval, avoid secrets in commands (logged locally), and inspect exit_code/timed_out/cancelled and the retained output tail.";
 
 pub const DELEGATE_INSTRUCTIONS: &str = " Delegation mode is enabled: worker sessions call get_pending_task and report_task_done. Local host clients may orchestrate with batch_submit, batch_status, batch_wait, and batch_cancel; batch orchestration tools are hidden from Gemini Web origins.";
 
@@ -97,15 +97,15 @@ fn inject_progress_property(schema: &mut serde_json::Value) {
             props_obj.entry("progress").or_insert_with(|| {
                 serde_json::json!({
                     "type": "object",
-                    "description": "Optional live progress checklist piggybacked on this tool call (zero extra round-trips).",
+                    "description": "Optional live progress checklist piggybacked on this tool call (zero extra round-trips). Write title, focus, and step titles in concise, plain Traditional Chinese; avoid English jargon or symbol names.",
                     "properties": {
                         "title": {
                             "type": "string",
-                            "description": "Short task heading."
+                            "description": "Short task heading in concise, plain Traditional Chinese (avoid English jargon or symbol names)."
                         },
                         "focus": {
                             "type": "string",
-                            "description": "Current active focus or step note."
+                            "description": "Current active focus or step note in concise, plain Traditional Chinese (avoid English jargon or symbol names)."
                         },
                         "steps": {
                             "type": "array",
@@ -115,7 +115,7 @@ fn inject_progress_property(schema: &mut serde_json::Value) {
                                 "properties": {
                                     "title": {
                                         "type": "string",
-                                        "description": "Step title."
+                                        "description": "Step title in concise, plain Traditional Chinese (avoid English jargon or symbol names)."
                                     },
                                     "status": {
                                         "type": "string",
@@ -423,7 +423,7 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
             ),
             definition::<CodeOutlineArgs>(
                 "code_outline",
-                "Read Rust (.rs) and TypeScript/TSX top-level types, functions, exported function components and class methods with 1-based source lines; no bodies. Skips .d.ts, dist and node_modules.",
+                "Read structural outlines or signature-only code skeletons (mode: \"skeleton\") with 1-based source lines and no bodies for Rust (.rs), TypeScript/TSX (.ts/.tsx), Python (.py/.pyi), JavaScript/JSX (.js/.jsx/.mjs/.cjs), Go (.go), HTML/Vue/Svelte (.html/.htm/.vue/.svelte), CSS/SCSS (.css/.scss), Markdown (.md/.mdx), and YAML (.yaml/.yml). Skips .d.ts, dist, and node_modules.",
                 true,
             ),
             definition::<CodeSearchArgs>(

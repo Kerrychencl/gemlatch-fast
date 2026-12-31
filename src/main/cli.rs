@@ -315,6 +315,9 @@ pub(super) struct DelegateArgs {
     /// Cancel any currently active task before submitting this one.
     #[arg(long)]
     pub(super) force: bool,
+    /// Wait politely for an active task in the same workspace to finish (up to --timeout-sec) instead of failing immediately with workspace_conflict.
+    #[arg(long)]
+    pub(super) wait_if_busy: bool,
     /// Overall delegation timeout in seconds.
     #[arg(long, default_value_t = 600)]
     pub(super) timeout_sec: u64,

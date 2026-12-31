@@ -1163,6 +1163,11 @@ async fn local_ui_endpoints_are_read_only_loopback_only_and_never_leak_secret_ke
         "expected text/html header: {ui_resp}"
     );
     assert!(ui_resp.contains("/ui/state"), "missing /ui/state");
+    assert!(ui_resp.contains("工具成功率"), "missing 工具成功率");
+    assert!(
+        ui_resp.contains("展開完整任務說明"),
+        "missing 展開完整任務說明"
+    );
     assert!(!ui_resp.contains(&key_str), "GET /ui leaked secret.key");
 
     // Direct local GET /ui/state -> 200 OK valid JSON with status/tasks/tool_summary
@@ -1183,6 +1188,17 @@ async fn local_ui_endpoints_are_read_only_loopback_only_and_never_leak_secret_ke
     assert_eq!(state_json["status"], "ok");
     assert!(state_json["tasks"].is_array(), "{state_json}");
     assert!(state_json["tool_summary"].is_object(), "{state_json}");
+    assert!(
+        state_json["tool_summary"]
+            .as_object()
+            .unwrap()
+            .contains_key("avg_completed_sec"),
+        "missing avg_completed_sec key: {state_json}"
+    );
+    assert!(
+        state_json["tool_summary"]["avg_completed_sec"].is_null(),
+        "expected null avg_completed_sec when empty: {state_json}"
+    );
 
     // Reverse-proxied or non-loopback Host requests must be rejected with 403 Forbidden
     for path in ["/ui", "/ui/state"] {

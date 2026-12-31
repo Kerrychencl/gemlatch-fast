@@ -2554,4 +2554,70 @@ mod mcp_tests {
             snap_after_rb.mcp_heartbeat.touched_files
         );
     }
+
+    #[tokio::test]
+    async fn safe_patch_missing_file_suggests_similar_and_skips_sensitive() {
+        let directory = tempdir().unwrap();
+        let root = directory.path().join("root");
+        fs::create_dir_all(root.join("src")).unwrap();
+        let allowlist = directory.path().join("allowlist.toml");
+        fs::write(&allowlist, include_str!("../../allowlist.toml")).unwrap();
+        fs::write(root.join("src/config.rs"), "pub const X: u32 = 1;\n").unwrap();
+        fs::write(root.join("src/.env"), "API_KEY=secret_value\n").unwrap();
+        let core = AgentTools::new(&root, allowlist).unwrap();
+
+        let args = serde_json::json!({
+            "edits": [{
+                "path": "src/confgi.rs",
+                "old_str": "1",
+                "new_str": "2"
+            }]
+        });
+        let res = core
+            .safe_patch(
+                serde_json::from_value(args).unwrap(),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(res.contains("Did you mean:"), "missing suggestion: {res}");
+        assert!(res.contains("src/config.rs"), "missing close match: {res}");
+        assert!(!res.contains(".env"), "must never suggest .env: {res}");
+
+        let env_args = serde_json::json!({
+            "edits": [{
+                "path": "src/.en",
+                "old_str": "a",
+                "new_str": "b"
+            }]
+        });
+        let env_res = core
+            .safe_patch(
+                serde_json::from_value(env_args).unwrap(),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            !env_res.contains(".env"),
+            "must never suggest .env: {env_res}"
+        );
+
+        let missing_dir_args = serde_json::json!({
+            "best_effort": true,
+            "edits": [{
+                "path": "srcc/config.rs",
+                "old_str": "1",
+                "new_str": "2"
+            }]
+        });
+        let missing_dir_res = core
+            .safe_patch(
+                serde_json::from_value(missing_dir_args).unwrap(),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            missing_dir_res.contains("Did you mean:") && missing_dir_res.contains("src/config.rs"),
+            "expected suggestion on misspelled parent dir in best_effort: {missing_dir_res}"
+        );
+    }
 }

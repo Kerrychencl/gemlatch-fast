@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs::{self, Permissions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -15,8 +15,21 @@ use super::{AgentTools, MAX_FILE_BYTES, MUTATION_RESPONSE_BYTES, ToolError, Tool
 use crate::guard::truncate_utf8;
 use crate::read_output::sha256_hex;
 use crate::redact::{TextKind, introduces_placeholder, text_kind_for_path};
-use crate::sandbox::SandboxPath;
+use crate::sandbox::{SandboxError, SandboxPath, is_sensitive_filename};
 use crate::write_fence::{WriteFence, normalize_relative};
+
+const MAX_SUGGEST_SCAN_FILES: usize = 1_500;
+const MAX_PATH_SUGGESTIONS: usize = 3;
+const SUGGEST_SKIP_DIRS: &[&str] = &[
+    ".git",
+    ".mcp-trash",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".venv",
+    "__pycache__",
+];
 
 impl AgentTools {
     pub async fn safe_patch(&self, args: SafePatchArgs, cancel: CancellationToken) -> String {
@@ -36,7 +49,16 @@ impl AgentTools {
             return Err(problem("patch cancelled; no files changed"));
         }
         if let Some(preset) = &args.verify {
-            self.executor.validate_verify(preset)?;
+            self.executor.validate_verify(preset).map_err(|error| {
+                let message = error.to_string();
+                if message.contains("not marked read_only") {
+                    problem(format!(
+                        "{message} (use scoped_exec for mutating build presets, or set read_only = true in allowlist.toml for read-only tests)"
+                    ))
+                } else {
+                    Box::new(error) as ToolError
+                }
+            })?;
         }
         // No await inside preflight/commit: dropping a cancelled MCP future
         // cannot strand a partially applied batch between rename operations.
@@ -331,10 +353,15 @@ impl AgentTools {
                     }
                 },
                 Err(error) => {
+                    let apply_err = if edit.create {
+                        EditApplyError::unredacted(error)
+                    } else {
+                        self.missing_file_error(&edit.path, error)
+                    };
                     let notice = self.format_skipped_notice(
                         &edit.path,
                         None,
-                        &EditApplyError::unredacted(error),
+                        &apply_err,
                         &mut redacted,
                     );
                     skipped.push(notice);
@@ -486,7 +513,7 @@ impl AgentTools {
                 candidate
             } else {
                 self.resolve_path(&edit.path)
-                    .map_err(EditApplyError::unredacted)?
+                    .map_err(|error| self.missing_file_error(&edit.path, error))?
             }
         };
         self.check_write_fence(&path, fences)
@@ -494,7 +521,8 @@ impl AgentTools {
         let index = match indices.get(&path).copied() {
             Some(index) => index,
             None => {
-                let original = read_text(&path).map_err(EditApplyError::unredacted)?;
+                let original = read_text(&path)
+                    .map_err(|error| self.missing_file_error(&edit.path, error))?;
                 let permissions = fs::metadata(&path)
                     .map_err(|error| EditApplyError::unredacted_msg(error.to_string()))?
                     .permissions();
@@ -729,6 +757,143 @@ impl AgentTools {
         })
     }
 
+    fn missing_file_error(&self, requested: &str, error: ToolError) -> EditApplyError {
+        if !is_not_found_error(&error) {
+            return EditApplyError::unredacted(error);
+        }
+        let suggestions = self.suggest_similar_paths(requested);
+        if suggestions.is_empty() {
+            return EditApplyError::unredacted(error);
+        }
+        EditApplyError::unredacted_msg(format!(
+            "{error}\n  Did you mean: {}?",
+            suggestions.join(", ")
+        ))
+    }
+
+    fn suggest_similar_paths(&self, requested: &str) -> Vec<String> {
+        let normalized_req = requested.replace('\\', "/");
+        let req_path = Path::new(&normalized_req);
+        let Some(target_name) = req_path.file_name().and_then(|name| name.to_str()) else {
+            return Vec::new();
+        };
+        let target_lower = target_name.to_ascii_lowercase();
+        if target_lower.is_empty() {
+            return Vec::new();
+        }
+
+        let root = self.sandbox.root();
+        let mut seen = HashSet::new();
+        let mut matches: Vec<(u32, String)> = Vec::new();
+
+        let parent_dir = match req_path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => root.join(parent),
+            _ => root.to_path_buf(),
+        };
+        if let Ok(canonical_parent) = fs::canonicalize(&parent_dir)
+            && canonical_parent.starts_with(root)
+            && let Ok(entries) = fs::read_dir(&canonical_parent)
+        {
+            for entry in entries.flatten() {
+                if let Ok(ft) = entry.file_type()
+                    && ft.is_file()
+                {
+                    self.consider_suggestion(
+                        &entry.path(),
+                        &target_lower,
+                        true,
+                        &mut seen,
+                        &mut matches,
+                    );
+                }
+            }
+        }
+
+        if matches.len() < MAX_PATH_SUGGESTIONS {
+            let mut queue = VecDeque::new();
+            queue.push_back(root.to_path_buf());
+            let mut scanned = 0usize;
+            while let Some(dir) = queue.pop_front() {
+                if scanned >= MAX_SUGGEST_SCAN_FILES {
+                    break;
+                }
+                let Ok(entries) = fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let Ok(ft) = entry.file_type() else {
+                        continue;
+                    };
+                    if ft.is_symlink() {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if ft.is_dir() {
+                        if let Some(name) = entry.file_name().to_str()
+                            && !should_skip_suggest_dir(name)
+                        {
+                            queue.push_back(path);
+                        }
+                        continue;
+                    }
+                    if !ft.is_file() {
+                        continue;
+                    }
+                    scanned += 1;
+                    self.consider_suggestion(&path, &target_lower, false, &mut seen, &mut matches);
+                    if scanned >= MAX_SUGGEST_SCAN_FILES {
+                        break;
+                    }
+                }
+            }
+        }
+
+        matches.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.len().cmp(&b.1.len()))
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        matches.truncate(MAX_PATH_SUGGESTIONS);
+        matches
+            .into_iter()
+            .map(|(_, rel)| self.redactor.redact(TextKind::Output, &rel))
+            .collect()
+    }
+
+    fn consider_suggestion(
+        &self,
+        path: &Path,
+        target_lower: &str,
+        same_parent: bool,
+        seen: &mut HashSet<String>,
+        matches: &mut Vec<(u32, String)>,
+    ) {
+        if is_sensitive_filename(path)
+            || self.redactor.is_sensitive_file(path)
+            || self.sandbox.is_protected(path)
+        {
+            return;
+        }
+        let Ok(rel_path) = path.strip_prefix(self.sandbox.root()) else {
+            return;
+        };
+        if reject_reserved_with_mode(rel_path, self.sandbox.is_unrestricted()).is_err() {
+            return;
+        }
+        let rel = normalize_relative(rel_path);
+        if !seen.insert(rel.clone()) {
+            return;
+        }
+        let Some(candidate_name) = path.file_name().and_then(|name| name.to_str()) else {
+            return;
+        };
+        let candidate_lower = candidate_name.to_ascii_lowercase();
+        if let Some(score) = score_filename_similarity(target_lower, &candidate_lower, same_parent)
+        {
+            matches.push((score, rel));
+        }
+    }
+
     pub async fn rollback_last(&self, args: RollbackLastArgs) -> String {
         self.rollback_last_with_lead(args, false).await
     }
@@ -793,6 +958,73 @@ impl AgentTools {
             "[RESTORED] {id}\nprevious check is stale; run cargo_check to revalidate"
         ))
     }
+}
+
+fn is_not_found_error(error: &ToolError) -> bool {
+    if let Some(io_err) = error.downcast_ref::<io::Error>() {
+        return io_err.kind() == io::ErrorKind::NotFound;
+    }
+    match error.downcast_ref::<SandboxError>() {
+        Some(SandboxError::Io(io_err)) => io_err.kind() == io::ErrorKind::NotFound,
+        Some(SandboxError::MissingParent(_)) => true,
+        _ => false,
+    }
+}
+
+fn should_skip_suggest_dir(name: &str) -> bool {
+    SUGGEST_SKIP_DIRS
+        .iter()
+        .any(|skip| name.eq_ignore_ascii_case(skip))
+}
+
+fn score_filename_similarity(
+    target_lower: &str,
+    candidate_lower: &str,
+    same_parent: bool,
+) -> Option<u32> {
+    let stem_a = target_lower.rsplit_once('.').map_or(target_lower, |(s, _)| s);
+    let stem_b = candidate_lower
+        .rsplit_once('.')
+        .map_or(candidate_lower, |(s, _)| s);
+    let base = if candidate_lower == target_lower {
+        1000
+    } else if candidate_lower.starts_with(target_lower)
+        || target_lower.starts_with(candidate_lower)
+    {
+        800
+    } else if stem_a.len() >= 2 && stem_a == stem_b {
+        700
+    } else if candidate_lower.contains(target_lower) || target_lower.contains(candidate_lower) {
+        650
+    } else {
+        let dist = edit_distance(target_lower, candidate_lower);
+        let max_len = target_lower
+            .chars()
+            .count()
+            .max(candidate_lower.chars().count());
+        if max_len >= 3 && dist <= 4 && (dist <= 2 || dist * 2 <= max_len) {
+            500u32.saturating_sub((dist as u32) * 50)
+        } else {
+            return None;
+        }
+    };
+    Some(base + u32::from(same_parent) * 50)
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b_chars: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b_chars.len()).collect();
+    for (i, ac) in a.chars().enumerate() {
+        let mut prev_diag = row[0];
+        row[0] = i + 1;
+        for (j, &bc) in b_chars.iter().enumerate() {
+            let saved = row[j + 1];
+            let cost = usize::from(ac != bc);
+            row[j + 1] = (row[j + 1] + 1).min(row[j] + 1).min(prev_diag + cost);
+            prev_diag = saved;
+        }
+    }
+    row[b_chars.len()]
 }
 
 #[derive(Clone, Copy)]
