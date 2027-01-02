@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use gemlatch::clock::{DateTime, Utc};
 use gemlatch::guard::truncate_utf8;
@@ -23,6 +23,23 @@ pub(super) fn routes() -> Router<LocalAppState> {
     Router::new()
         .route("/ui", get(ui_page))
         .route("/ui/state", get(ui_state))
+        .route("/ui/quota/refresh", post(ui_quota_refresh))
+}
+
+async fn ui_quota_refresh(State(state): State<LocalAppState>) -> Json<Value> {
+    let tools = state.manager.current_tools();
+    let bus = tools.task_bus();
+    let is_busy = bus
+        .as_ref()
+        .is_some_and(|b| b.active_task_count() > 0 || b.in_flight_calls() > 0);
+    let quota = state.quota.clone();
+    let snap = tokio::spawn(async move { Box::pin(quota.refresh(true, is_busy)).await })
+        .await
+        .unwrap_or_else(|_| state.quota.snapshot());
+    Json(json!({
+        "status": "ok",
+        "quota": snap,
+    }))
 }
 
 async fn ui_page() -> Response {
@@ -186,6 +203,7 @@ async fn ui_state(State(state): State<LocalAppState>) -> Json<Value> {
         "in_flight_calls": bus.as_ref().map_or(0, |b| b.in_flight_calls()),
         "active_task_ids": bus.as_ref().map_or_else(Vec::new, |b| b.active_task_ids()),
         "now": now_dt.to_rfc3339(),
+        "quota": state.quota.snapshot(),
         "tasks": task_views,
         "tool_summary": {
             "total_calls": total_calls,
@@ -388,16 +406,22 @@ button { font: inherit; color: inherit; }
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
-.top-bar-inner {
+.top-bar-grid {
   max-width: 1040px;
   margin: 0 auto;
-  padding: 12px 20px;
-  display: flex;
+  padding: 10px 20px 0;
+  display: grid;
+  grid-template-columns: auto minmax(260px, 480px) auto;
+  grid-template-areas:
+    "brand quota theme"
+    "tabs  quota theme";
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 4px 20px;
 }
 .brand-group {
+  grid-area: brand;
+  align-self: end;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -428,7 +452,135 @@ button { font: inherit; color: inherit; }
 .conn-dot.live { background: var(--ok); }
 .conn-dot.err { background: var(--danger); }
 
+.quota-panel {
+  grid-area: quota;
+  justify-self: center;
+  width: 100%;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 7px 12px;
+  min-width: 0;
+}
+.quota-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.quota-row {
+  display: grid;
+  grid-template-columns: 52px minmax(48px, 1fr) auto auto;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--fs-xs);
+  line-height: 1.25;
+}
+.quota-label {
+  color: var(--ink-muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.quota-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+  min-width: 40px;
+}
+.quota-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ok);
+  transition: width 220ms ease, background-color 220ms ease;
+}
+.quota-fill.warn { background: var(--warn); }
+.quota-fill.danger { background: var(--danger); }
+.quota-pct {
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.quota-pct.warn { color: var(--warn); }
+.quota-pct.danger { color: var(--danger); }
+.quota-reset {
+  color: var(--ink-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.quota-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.quota-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.quota-plan {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+}
+.quota-plan[hidden] { display: none; }
+.quota-refresh-btn {
+  padding: 2px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-control);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.quota-refresh-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.quota-refresh-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.quota-hint {
+  font-size: 11px;
+  color: var(--warn);
+  white-space: nowrap;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quota-hint[hidden] { display: none; }
+.quota-empty {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quota-empty.err { color: var(--danger); }
+
 .segmented {
+  grid-area: theme;
+  align-self: start;
+  justify-self: end;
+  margin-top: 2px;
   display: inline-flex;
   padding: 3px;
   border-radius: 10px;
@@ -457,9 +609,7 @@ button { font: inherit; color: inherit; }
 }
 
 .tabs-bar {
-  max-width: 1040px;
-  margin: 0 auto;
-  padding: 0 20px;
+  grid-area: tabs;
   display: flex;
   gap: 4px;
   overflow-x: auto;
@@ -923,20 +1073,33 @@ tbody th { font-weight: 600; }
   }
 }
 
+@media (max-width: 779px) {
+  .top-bar-grid {
+    grid-template-columns: 1fr auto;
+    grid-template-areas:
+      "brand theme"
+      "quota quota"
+      "tabs  tabs";
+    gap: 8px 12px;
+    padding: 10px 16px 0;
+  }
+  .quota-panel { margin-bottom: 2px; }
+  .segmented { margin-top: 0; align-self: center; }
+}
 @media (max-width: 560px) {
-  .top-bar-inner, .tabs-bar { padding-inline: 14px; }
+  .top-bar-grid { padding-inline: 14px; }
   .page { padding: 14px 14px 40px; }
   .stages { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
   .stage { padding: 5px 2px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .seg-btn, .tab-btn, .link-btn { transition: none; }
+  .seg-btn, .tab-btn, .link-btn, .quota-fill, .quota-refresh-btn { transition: none; }
 }
 </style>
 </head>
 <body>
 <header class="top-bar">
-  <div class="top-bar-inner">
+  <div class="top-bar-grid">
     <div class="brand-group">
       <h1 class="brand">GemLatch</h1>
       <span class="conn-pill">
@@ -944,16 +1107,28 @@ tbody th { font-weight: 600; }
         <span id="conn-text" class="tnum">連線中</span>
       </span>
     </div>
+    <div id="quota-panel" class="quota-panel" aria-label="Gemini 額度狀態">
+      <div class="quota-main" id="quota-main">
+        <div class="quota-empty">正在讀取 Gemini 額度...</div>
+      </div>
+      <div class="quota-side">
+        <div class="quota-actions">
+          <span id="quota-plan" class="quota-plan" hidden></span>
+          <button type="button" id="btn-quota-refresh" class="quota-refresh-btn">更新</button>
+        </div>
+        <span id="quota-hint" class="quota-hint" hidden></span>
+      </div>
+    </div>
     <div class="segmented" role="group" aria-label="外觀主題">
       <button type="button" class="seg-btn" data-theme-choice="system">系統</button>
       <button type="button" class="seg-btn" data-theme-choice="light">淺色</button>
       <button type="button" class="seg-btn" data-theme-choice="dark">深色</button>
     </div>
+    <nav class="tabs-bar" role="tablist" aria-label="監控檢視切換">
+      <button type="button" id="tab-desk" class="tab-btn" role="tab" aria-selected="true" data-tab="desk">工作台<span id="desk-count" class="tab-count is-live" hidden>0</span></button>
+      <button type="button" id="tab-history" class="tab-btn" role="tab" aria-selected="false" data-tab="history">歷史紀錄<span id="hist-tab-count" class="tab-count" hidden>0</span></button>
+    </nav>
   </div>
-  <nav class="tabs-bar" role="tablist" aria-label="監控檢視切換">
-    <button type="button" id="tab-desk" class="tab-btn" role="tab" aria-selected="true" data-tab="desk">工作台<span id="desk-count" class="tab-count is-live" hidden>0</span></button>
-    <button type="button" id="tab-history" class="tab-btn" role="tab" aria-selected="false" data-tab="history">歷史紀錄<span id="hist-tab-count" class="tab-count" hidden>0</span></button>
-  </nav>
 </header>
 
 <main class="page">
@@ -1381,6 +1556,170 @@ tbody th { font-weight: 600; }
     }
   };
 
+  const MONTHS = {
+    jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+    jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12
+  };
+  const to24h = (hStr, mStr, ampm) => {
+    let h = parseInt(hStr, 10);
+    const m = String(parseInt(mStr, 10)).padStart(2, "0");
+    const ap = String(ampm || "").toUpperCase();
+    if (ap === "PM" && h < 12) h += 12;
+    if (ap === "AM" && h === 12) h = 0;
+    return String(h).padStart(2, "0") + ":" + m;
+  };
+  const formatResetTime = (raw) => {
+    if (!raw) return "";
+    const text = String(raw).trim();
+    const timeOnly = text.match(/^resets?\s+at\s+(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+    if (timeOnly) {
+      return to24h(timeOnly[1], timeOnly[2], timeOnly[3]) + " 重置";
+    }
+    const dateAndTime = text.match(/^resets?\s+([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2})\s+at\s+(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+    if (dateAndTime) {
+      const mon = MONTHS[dateAndTime[1].toLowerCase()];
+      if (mon) {
+        return mon + "/" + parseInt(dateAndTime[2], 10) + " " + to24h(dateAndTime[3], dateAndTime[4], dateAndTime[5]) + " 重置";
+      }
+    }
+    return text;
+  };
+  const quotaLevel = (rem) => {
+    if (rem <= 10) return "danger";
+    if (rem <= 30) return "warn";
+    return "";
+  };
+  const buildQuotaRow = (label, win) => {
+    const rem = Math.max(0, Math.min(100, Number(win.remaining_percent) || 0));
+    const level = quotaLevel(rem);
+    const row = el("div", "quota-row");
+    row.appendChild(el("span", "quota-label", label));
+    const track = el("div", "quota-track");
+    const fill = el("div", "quota-fill" + (level ? " " + level : ""));
+    fill.style.width = rem + "%";
+    track.appendChild(fill);
+    row.appendChild(track);
+    row.appendChild(el("span", "quota-pct tnum" + (level ? " " + level : ""), "剩餘 " + rem + "%"));
+    row.appendChild(el("span", "quota-reset tnum", formatResetTime(win.reset_text)));
+    return row;
+  };
+
+  let quotaRefreshPending = false;
+  let lastQuotaKey = null;
+  let lastQuotaObj = null;
+
+  const renderQuota = (q) => {
+    if (!q) return;
+    lastQuotaObj = q;
+    const key = JSON.stringify({ q, pending: quotaRefreshPending });
+    if (key === lastQuotaKey) return;
+    lastQuotaKey = key;
+
+    const panel = document.getElementById("quota-panel");
+    const main = document.getElementById("quota-main");
+    const planEl = document.getElementById("quota-plan");
+    const btn = document.getElementById("btn-quota-refresh");
+    const hintEl = document.getElementById("quota-hint");
+    if (!panel || !main || !planEl || !btn || !hintEl) return;
+
+    const hasData = Boolean(q.five_hour || q.weekly);
+    const isErr = q.status && q.status !== "ok" && q.status !== "idle";
+
+    if (q.plan) {
+      planEl.textContent = q.plan;
+      planEl.hidden = false;
+    } else {
+      planEl.hidden = true;
+    }
+
+    const busy = quotaRefreshPending || Boolean(q.refreshing);
+    btn.disabled = busy;
+    if (busy) {
+      btn.textContent = "更新中";
+    } else if (!hasData && isErr) {
+      btn.textContent = "重試";
+    } else {
+      btn.textContent = "更新";
+    }
+
+    let hintText = "";
+    if (q.deferred_reason === "task_active") {
+      hintText = "任務中暫緩";
+    } else if (q.deferred_reason === "cooldown") {
+      hintText = "冷卻中";
+    } else if (hasData && q.error_message) {
+      hintText = q.error_message;
+    }
+    if (hintText) {
+      hintEl.textContent = hintText;
+      hintEl.hidden = false;
+    } else {
+      hintEl.hidden = true;
+    }
+
+    if (hasData) {
+      const rows = [];
+      if (q.five_hour) rows.push(buildQuotaRow("5h 額度", q.five_hour));
+      if (q.weekly) rows.push(buildQuotaRow("每週額度", q.weekly));
+      main.replaceChildren(...rows);
+    } else if (q.status === "idle") {
+      const msg = q.deferred_reason === "task_active" ? "任務中暫緩讀取額度" : "正在讀取 Gemini 額度...";
+      main.replaceChildren(el("div", "quota-empty", msg));
+    } else if (q.error_message) {
+      main.replaceChildren(el("div", "quota-empty err", q.error_message));
+    } else {
+      main.replaceChildren(el("div", "quota-empty", "尚未讀取額度"));
+    }
+
+    const tips = [];
+    if (q.fetched_at) tips.push("上次更新：" + fmtLocalTime(q.fetched_at));
+    if (q.five_hour) tips.push("5h 已用 " + q.five_hour.used_percent + "%");
+    if (q.weekly) tips.push("每週已用 " + q.weekly.used_percent + "%");
+    if (q.deferred_reason === "task_active") tips.push("任務進行中，暫緩背景更新");
+    else if (q.deferred_reason === "cooldown") tips.push("冷卻期間沿用快取資料");
+    if (q.error_message) tips.push("備註：" + q.error_message);
+    panel.title = tips.join("\n");
+  };
+
+  const refreshQuota = async () => {
+    if (quotaRefreshPending) return;
+    quotaRefreshPending = true;
+    if (lastQuotaObj) {
+      lastQuotaKey = null;
+      renderQuota(lastQuotaObj);
+    } else {
+      const btn = document.getElementById("btn-quota-refresh");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "更新中";
+      }
+    }
+    try {
+      const res = await fetch("/ui/quota/refresh", { method: "POST", cache: "no-store" });
+      if (res.ok) {
+        const body = await res.json();
+        if (body && body.quota) {
+          lastQuotaObj = body.quota;
+        }
+      }
+    } catch (_) {
+      // next poll reconciles state
+    } finally {
+      quotaRefreshPending = false;
+      if (lastQuotaObj) {
+        lastQuotaKey = null;
+        renderQuota(lastQuotaObj);
+      } else {
+        const btn = document.getElementById("btn-quota-refresh");
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "更新";
+        }
+      }
+    }
+  };
+  document.getElementById("btn-quota-refresh").addEventListener("click", refreshQuota);
+
   let lastActiveKey = null;
   let lastHistoryKey = null;
   let lastToolsKey = null;
@@ -1391,6 +1730,7 @@ tbody th { font-weight: 600; }
     document.getElementById("conn-text").textContent = "已連線 · v" + (data.version || "-");
     document.getElementById("root").textContent = data.root || "-";
     document.getElementById("updated-at").textContent = "更新於 " + new Date().toLocaleTimeString();
+    renderQuota(data.quota || null);
 
     const tasks = Array.isArray(data.tasks) ? data.tasks : [];
     const activeTasks = tasks.filter((t) => !TERMINAL.has(t.phase));

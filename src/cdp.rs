@@ -147,6 +147,24 @@ pub async fn open_tab_background(
     open_tab(cdp_port, url, fallback_timeout).await
 }
 
+pub async fn open_tab_background_strict(
+    cdp_port: u16,
+    url: &str,
+    timeout: Duration,
+) -> Result<CdpTarget, CdpError> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    if let Some(target) = Box::pin(try_open_tab_background(cdp_port, url, deadline)).await {
+        return Ok(target);
+    }
+    let probe_timeout = deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .clamp(Duration::from_millis(500), Duration::from_secs(2));
+    let _: Value = get_json(cdp_port, "/json/version", probe_timeout).await?;
+    Err(CdpError::Protocol(
+        "background tab creation unavailable".into(),
+    ))
+}
+
 pub async fn activate_tab(
     cdp_port: u16,
     target_id: &str,
@@ -1222,5 +1240,53 @@ mod resource_tests {
 
         http_server.abort();
         ws_server.abort();
+    }
+
+    #[tokio::test]
+    async fn open_tab_background_strict_never_falls_back_to_json_new() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let new_tab_calls = Arc::new(Mutex::new(0usize));
+        let new_tab_calls_srv = new_tab_calls.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let new_tab_calls_conn = new_tab_calls_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    if first_line.contains("/json/new") {
+                        *new_tab_calls_conn.lock().unwrap() += 1;
+                    }
+                    let body = "{}".to_owned();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let err = Box::pin(open_tab_background_strict(
+            port,
+            "https://gemini.google.com/usage?hl=en",
+            Duration::from_secs(2),
+        ))
+        .await
+        .unwrap_err();
+        let CdpError::Protocol(msg) = err else {
+            panic!("expected protocol error, got {err:?}");
+        };
+        assert!(msg.contains("background tab creation unavailable"), "{msg}");
+        assert_eq!(
+            *new_tab_calls.lock().unwrap(),
+            0,
+            "strict background open must never call foreground /json/new"
+        );
+        server.abort();
     }
 }

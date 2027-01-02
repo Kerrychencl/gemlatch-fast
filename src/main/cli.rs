@@ -69,6 +69,9 @@ pub(super) struct Cli {
     /// Maximum concurrent global workers allowed across batches (1..=8).
     #[arg(long, default_value_t = 4)]
     pub(super) max_global_workers: usize,
+    /// Local Chrome DevTools Protocol (CDP) port for background quota reads.
+    #[arg(long, default_value_t = 9222)]
+    pub(super) cdp_port: u16,
 }
 
 pub(super) fn parse_read_root_arg(raw: &str) -> Result<gemlatch::sandbox::ReadRootSpec, String> {

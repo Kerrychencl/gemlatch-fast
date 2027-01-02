@@ -1241,3 +1241,146 @@ async fn local_ui_endpoints_are_read_only_loopback_only_and_never_leak_secret_ke
     shutdown.cancel();
     server_task.abort();
 }
+
+#[tokio::test]
+async fn ui_quota_endpoints_expose_idle_state_and_defer_when_task_active() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    let allowlist = dir.path().join("allowlist.toml");
+    fs::write(&allowlist, include_str!("../../allowlist.toml")).unwrap();
+    let key_file = dir.path().join("secret.key");
+    let key = load_key(&key_file, false).unwrap();
+    let key_str = key.as_str().to_owned();
+    let protected = vec![allowlist.clone(), key_file.clone()];
+
+    let tools = AgentTools::new_with_options(&root, &allowlist, false, protected.clone())
+        .unwrap()
+        .with_shell_exec(false)
+        .with_delegate(true)
+        .unwrap();
+    let guard = ExecutionGuard::new();
+    let shared = Arc::new(std::sync::RwLock::new(Arc::new(tools)));
+    let task_tools = Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
+    let manager = Arc::new(WorkspaceManager {
+        workspace_lock: std::sync::Mutex::new(std::collections::HashMap::new()),
+        current: shared.clone(),
+        task_tools: task_tools.clone(),
+        switch_lock: tokio::sync::Mutex::new(()),
+        allowlist_path: allowlist,
+        key_file_path: key_file,
+        lead_key_file_path: dir.path().join("lead.key"),
+        allow_shell_exec: false,
+        enable_delegate: true,
+        enable_web_lead: false,
+        max_global_workers: 4,
+        allow_read_image: false,
+        unrestricted_fs: false,
+        protected_paths: protected,
+        cli_read_roots: Vec::new(),
+        allow_broad_read_root: false,
+        no_redact: false,
+        redaction_keys: vec![key_str],
+        runtime: None,
+    });
+    let server = McpServer::from_shared_with_registry(
+        shared,
+        task_tools,
+        guard,
+        ToolOptions {
+            allow_shell_exec: false,
+            enable_delegate: true,
+            allow_read_image: false,
+        },
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let port = addr.port();
+    let shutdown = CancellationToken::new();
+    let router = app(server, manager, key, None, port, shutdown.clone());
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+
+    // 1. GET /ui/state exposes idle quota snapshot without touching CDP
+    let state_resp = send_raw_http(
+        addr,
+        &format!("GET /ui/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    assert!(
+        state_resp.starts_with("HTTP/1.1 200"),
+        "state_resp: {state_resp}"
+    );
+    let state_json: serde_json::Value = serde_json::from_str(http_body(&state_resp)).unwrap();
+    assert_eq!(state_json["quota"]["status"], "idle");
+    assert_eq!(state_json["quota"]["refreshing"], false);
+
+    // 2. GET /ui includes quota-panel, btn-quota-refresh, and /ui/quota/refresh
+    let ui_resp = send_raw_http(
+        addr,
+        &format!("GET /ui HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    assert!(ui_resp.starts_with("HTTP/1.1 200"), "ui_resp: {ui_resp}");
+    assert!(ui_resp.contains("quota-panel"), "missing quota-panel");
+    assert!(
+        ui_resp.contains("btn-quota-refresh"),
+        "missing btn-quota-refresh"
+    );
+    assert!(
+        ui_resp.contains("/ui/quota/refresh"),
+        "missing /ui/quota/refresh"
+    );
+
+    // 3. Submit an active task, then POST /ui/quota/refresh must defer with task_active
+    let submit_body = r#"{"prompt":"active task for quota deferral"}"#;
+    let submit_resp = send_raw_http(
+        addr,
+        &format!(
+            "POST /local/tasks HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{submit_body}",
+            submit_body.len()
+        ),
+    )
+    .await;
+    assert!(
+        submit_resp.starts_with("HTTP/1.1 200") || submit_resp.starts_with("HTTP/1.1 201"),
+        "submit_resp: {submit_resp}"
+    );
+
+    let refresh_resp = send_raw_http(
+        addr,
+        &format!(
+            "POST /ui/quota/refresh HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(
+        refresh_resp.starts_with("HTTP/1.1 200"),
+        "refresh_resp: {refresh_resp}"
+    );
+    let refresh_json: serde_json::Value = serde_json::from_str(http_body(&refresh_resp)).unwrap();
+    assert_eq!(refresh_json["status"], "ok");
+    assert_eq!(refresh_json["quota"]["deferred_reason"], "task_active");
+
+    // 4. Reverse-proxied POST /ui/quota/refresh must be rejected with 403 Forbidden
+    let forwarded = send_raw_http(
+        addr,
+        &format!(
+            "POST /ui/quota/refresh HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Forwarded-For: 1.2.3.4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(
+        forwarded.starts_with("HTTP/1.1 403"),
+        "forwarded refresh: {forwarded}"
+    );
+
+    shutdown.cancel();
+    server_task.abort();
+}

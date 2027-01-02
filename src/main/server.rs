@@ -308,8 +308,15 @@ pub(super) struct LocalAppState {
     pub(super) manager: Arc<WorkspaceManager>,
     pub(super) port: u16,
     pub(super) batch_scheduler_launches: Arc<Mutex<HashSet<String>>>,
+    pub(super) quota: Arc<gemlatch::quota::QuotaMonitor>,
 }
 
+struct ServerAppOptions {
+    max_body_bytes: usize,
+    quota: Arc<gemlatch::quota::QuotaMonitor>,
+}
+
+#[cfg(test)]
 pub(super) fn app(
     server: McpServer,
     manager: Arc<WorkspaceManager>,
@@ -318,17 +325,44 @@ pub(super) fn app(
     port: u16,
     shutdown: CancellationToken,
 ) -> Router {
-    app_with_max_mcp_body(
+    app_with_options(
         server,
         manager,
         key,
         lead_key,
         port,
         shutdown,
-        MAX_MCP_BODY_BYTES,
+        ServerAppOptions {
+            max_body_bytes: MAX_MCP_BODY_BYTES,
+            quota: Arc::new(gemlatch::quota::QuotaMonitor::new(9222)),
+        },
     )
 }
 
+pub(super) fn app_with_quota(
+    server: McpServer,
+    manager: Arc<WorkspaceManager>,
+    key: SecretKey,
+    lead_key: Option<SecretKey>,
+    port: u16,
+    shutdown: CancellationToken,
+    quota: Arc<gemlatch::quota::QuotaMonitor>,
+) -> Router {
+    app_with_options(
+        server,
+        manager,
+        key,
+        lead_key,
+        port,
+        shutdown,
+        ServerAppOptions {
+            max_body_bytes: MAX_MCP_BODY_BYTES,
+            quota,
+        },
+    )
+}
+
+#[cfg(test)]
 pub(super) fn app_with_max_mcp_body(
     server: McpServer,
     manager: Arc<WorkspaceManager>,
@@ -338,6 +372,31 @@ pub(super) fn app_with_max_mcp_body(
     shutdown: CancellationToken,
     max_body_bytes: usize,
 ) -> Router {
+    app_with_options(
+        server,
+        manager,
+        key,
+        lead_key,
+        port,
+        shutdown,
+        ServerAppOptions {
+            max_body_bytes,
+            quota: Arc::new(gemlatch::quota::QuotaMonitor::new(9222)),
+        },
+    )
+}
+
+fn app_with_options(
+    server: McpServer,
+    manager: Arc<WorkspaceManager>,
+    key: SecretKey,
+    lead_key: Option<SecretKey>,
+    port: u16,
+    shutdown: CancellationToken,
+    options: ServerAppOptions,
+) -> Router {
+    let max_body_bytes = options.max_body_bytes;
+    let quota = options.quota;
     let allow_shell_exec = server.allow_shell_exec();
     let enable_delegate = server.enable_delegate();
     let allow_read_image = server.allow_read_image();
@@ -365,6 +424,7 @@ pub(super) fn app_with_max_mcp_body(
         manager,
         port,
         batch_scheduler_launches: Arc::new(Mutex::new(HashSet::new())),
+        quota,
     };
     let server_for_lead = server.clone();
     let server_for_service = server.clone();

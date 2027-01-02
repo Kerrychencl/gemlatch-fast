@@ -16,6 +16,7 @@ pub(crate) mod outliners;
 pub(crate) mod output_compactor;
 mod preflight;
 pub mod process;
+pub mod quota;
 mod read_output;
 pub mod redact;
 pub mod runtime_state;

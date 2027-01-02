@@ -246,15 +246,18 @@ async fn run(cli: Cli) -> AppResult<()> {
     let server =
         McpServer::from_shared_with_registry(shared_tools, task_tools, guard.clone(), tool_options)
             .with_local_port(address.port());
+    let quota = Arc::new(gemlatch::quota::QuotaMonitor::new(cli.cdp_port));
     manager.resume_managed_workspace().await?;
     manager.monitor_managed_tasks(guard.clone(), shutdown.clone());
-    let router = app(
+    spawn_quota_monitor(quota.clone(), manager.clone(), shutdown.clone());
+    let router = app_with_quota(
         server,
         manager,
         key,
         lead_key,
         address.port(),
         shutdown.clone(),
+        quota,
     );
     if unrestricted_fs {
         eprintln!(
@@ -291,6 +294,60 @@ async fn run(cli: Cli) -> AppResult<()> {
     })
     .await?;
     Ok(())
+}
+
+fn spawn_quota_monitor(
+    quota: Arc<gemlatch::quota::QuotaMonitor>,
+    manager: Arc<WorkspaceManager>,
+    shutdown: CancellationToken,
+) {
+    tokio::spawn(async move {
+        let is_busy = |mgr: &WorkspaceManager| {
+            mgr.current_tools()
+                .task_bus()
+                .is_some_and(|b| b.active_task_count() > 0 || b.in_flight_calls() > 0)
+        };
+        let latest_terminal = |mgr: &WorkspaceManager| -> Option<(String, u64)> {
+            let bus = mgr.current_tools().task_bus()?;
+            let snap = bus.latest_task()?;
+            snap.task
+                .status
+                .is_terminal()
+                .then_some((snap.task.task_id, snap.seq))
+        };
+
+        let mut last_terminal = latest_terminal(&manager);
+
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(3)) => {}
+        }
+        let busy = is_busy(&manager);
+        let _ = Box::pin(quota.refresh(false, busy)).await;
+
+        let Some(bus) = manager.current_tools().task_bus() else {
+            return;
+        };
+        let mut rx = bus.subscribe();
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                changed = rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+            }
+            if is_busy(&manager) {
+                continue;
+            }
+            let current_terminal = latest_terminal(&manager);
+            if current_terminal.is_some() && current_terminal != last_terminal {
+                last_terminal = current_terminal;
+                let _ = Box::pin(quota.refresh(false, false)).await;
+            }
+        }
+    });
 }
 
 #[tokio::main]
