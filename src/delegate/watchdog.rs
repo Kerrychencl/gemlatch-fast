@@ -1160,8 +1160,8 @@ pub(super) async fn execute_prepared(
         Duration::from_secs(30)
     };
     let dispatch_wait_started = Instant::now();
-    let (target, skip_mention, opened_new_tab, _target_lease) = match Box::pin(
-        select_or_open_leased_tab(
+    let (target, skip_mention, opened_new_tab, _target_lease) =
+        match Box::pin(select_or_open_leased_tab(
             opts.cdp_port,
             &targets,
             session.as_ref(),
@@ -1173,16 +1173,15 @@ pub(super) async fn execute_prepared(
             lease_ttl_sec,
             open_tab_lock_timeout,
             opts.background,
-        ),
-    )
-    .await
-    {
-        Ok(quad) => quad,
-        Err(err) => {
-            handle_dispatch_error(&opts, &task_id, true).await;
-            return Err(DelegateError::new(DelegateErrorKind::CdpUnavailable, err));
-        }
-    };
+        ))
+        .await
+        {
+            Ok(quad) => quad,
+            Err(err) => {
+                handle_dispatch_error(&opts, &task_id, true).await;
+                return Err(DelegateError::new(DelegateErrorKind::CdpUnavailable, err));
+            }
+        };
     let Some(ws_url) = target.web_socket_debugger_url.as_deref() else {
         if opened_new_tab {
             let _ = close_tab(opts.cdp_port, &target.id, Duration::from_secs(2)).await;
