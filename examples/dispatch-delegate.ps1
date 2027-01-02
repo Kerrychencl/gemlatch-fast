@@ -515,6 +515,9 @@ function Invoke-DelegateOnce([string[]]$CmdArgs) {
     $psi.CreateNoWindow = $true
     $psi.StandardOutputEncoding = $utf8NoBom
     $psi.StandardErrorEncoding = $utf8NoBom
+    if ($Foreground) {
+        $psi.EnvironmentVariables['GEMLATCH_BACKGROUND'] = '0'
+    }
 
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi

@@ -77,8 +77,17 @@ pub async fn open_tab(cdp_port: u16, url: &str, timeout: Duration) -> Result<Cdp
     }
 }
 
-async fn try_open_tab_background(cdp_port: u16, url: &str, timeout: Duration) -> Option<CdpTarget> {
-    let version_timeout = timeout.min(Duration::from_secs(2));
+async fn try_open_tab_background(
+    cdp_port: u16,
+    url: &str,
+    deadline: tokio::time::Instant,
+) -> Option<CdpTarget> {
+    let remaining = || {
+        deadline
+            .checked_duration_since(tokio::time::Instant::now())
+            .filter(|d| !d.is_zero())
+    };
+    let version_timeout = remaining()?.min(Duration::from_secs(2));
     let version: Value = get_json(cdp_port, "/json/version", version_timeout)
         .await
         .ok()?;
@@ -86,9 +95,9 @@ async fn try_open_tab_background(cdp_port: u16, url: &str, timeout: Duration) ->
         .get("webSocketDebuggerUrl")
         .and_then(Value::as_str)
         .filter(|s| s.starts_with("ws://"))?;
-    let connect_timeout = timeout.min(Duration::from_secs(2));
+    let connect_timeout = remaining()?.min(Duration::from_secs(2));
     let browser_cdp = CdpClient::connect(browser_ws, connect_timeout).await.ok()?;
-    let create_timeout = timeout.min(Duration::from_secs(3));
+    let create_timeout = remaining()?.min(Duration::from_secs(3));
     let params = json!({ "url": url, "background": true });
     let created = browser_cdp
         .call("Target.createTarget", params, create_timeout)
@@ -100,10 +109,16 @@ async fn try_open_tab_background(cdp_port: u16, url: &str, timeout: Duration) ->
         .filter(|s| !s.is_empty())?;
     drop(browser_cdp);
     for attempt in 0..10 {
+        let Some(left) = remaining() else {
+            break;
+        };
         if attempt > 0 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(left.min(Duration::from_millis(100))).await;
         }
-        if let Ok(targets) = list_targets(cdp_port, Duration::from_secs(2)).await
+        let Some(list_timeout) = remaining().map(|d| d.min(Duration::from_secs(2))) else {
+            break;
+        };
+        if let Ok(targets) = list_targets(cdp_port, list_timeout).await
             && let Some(target) = targets
                 .into_iter()
                 .find(|t| t.id == target_id && t.web_socket_debugger_url.is_some())
@@ -120,10 +135,14 @@ pub async fn open_tab_background(
     url: &str,
     timeout: Duration,
 ) -> Result<CdpTarget, CdpError> {
-    if let Some(target) = try_open_tab_background(cdp_port, url, timeout).await {
+    let deadline = tokio::time::Instant::now() + timeout;
+    if let Some(target) = try_open_tab_background(cdp_port, url, deadline).await {
         return Ok(target);
     }
-    open_tab(cdp_port, url, timeout).await
+    let fallback_timeout = deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .max(Duration::from_secs(1));
+    open_tab(cdp_port, url, fallback_timeout).await
 }
 
 pub async fn activate_tab(
@@ -1020,5 +1039,186 @@ mod resource_tests {
             .unwrap();
         assert_eq!(target.id, "TAB_FALLBACK");
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn open_tab_background_uses_target_create_target_when_available() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_port = ws_listener.local_addr().unwrap().port();
+        let create_params: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let create_params_srv = create_params.clone();
+        let ws_server = tokio::spawn(async move {
+            while let Ok((stream, _)) = ws_listener.accept().await {
+                let create_params_conn = create_params_srv.clone();
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                        return;
+                    };
+                    while let Some(Ok(msg)) = ws.next().await {
+                        if let Message::Text(text) = msg {
+                            let req: Value = serde_json::from_str(&text).unwrap();
+                            let result = if req["method"].as_str() == Some("Target.createTarget") {
+                                create_params_conn
+                                    .lock()
+                                    .unwrap()
+                                    .push(req["params"].clone());
+                                json!({ "targetId": "TAB_BG_CREATED" })
+                            } else {
+                                json!({})
+                            };
+                            let reply = json!({ "id": req["id"], "result": result }).to_string();
+                            let _ = ws.send(Message::Text(reply.into())).await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_port = http_listener.local_addr().unwrap().port();
+        let new_tab_calls = Arc::new(Mutex::new(0usize));
+        let new_tab_calls_srv = new_tab_calls.clone();
+        let http_server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = http_listener.accept().await {
+                let new_tab_calls_conn = new_tab_calls_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let body = if first_line.contains("/json/version") {
+                        json!({
+                            "webSocketDebuggerUrl": format!("ws://127.0.0.1:{ws_port}/devtools/browser/test")
+                        })
+                        .to_string()
+                    } else if first_line.contains("/json/list") {
+                        json!([{
+                            "id": "TAB_BG_CREATED",
+                            "type": "page",
+                            "title": "Gemini",
+                            "url": "https://gemini.google.com/app",
+                            "webSocketDebuggerUrl": format!("ws://127.0.0.1:{ws_port}/devtools/page/TAB_BG_CREATED")
+                        }])
+                        .to_string()
+                    } else {
+                        if first_line.contains("/json/new") {
+                            *new_tab_calls_conn.lock().unwrap() += 1;
+                        }
+                        "{}".to_owned()
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let url = "https://gemini.google.com/app";
+        let target = open_tab_background(http_port, url, Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert_eq!(target.id, "TAB_BG_CREATED");
+        assert_eq!(*new_tab_calls.lock().unwrap(), 0);
+        let calls = create_params.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["url"], url);
+        assert_eq!(calls[0]["background"], true);
+
+        http_server.abort();
+        ws_server.abort();
+    }
+
+    #[tokio::test]
+    async fn open_tab_background_closes_orphan_target_before_fallback() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_port = ws_listener.local_addr().unwrap().port();
+        let ws_server = tokio::spawn(async move {
+            while let Ok((stream, _)) = ws_listener.accept().await {
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                        return;
+                    };
+                    while let Some(Ok(msg)) = ws.next().await {
+                        if let Message::Text(text) = msg {
+                            let req: Value = serde_json::from_str(&text).unwrap();
+                            let result = if req["method"].as_str() == Some("Target.createTarget") {
+                                json!({ "targetId": "TAB_ORPHAN" })
+                            } else {
+                                json!({})
+                            };
+                            let reply = json!({ "id": req["id"], "result": result }).to_string();
+                            let _ = ws.send(Message::Text(reply.into())).await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_port = http_listener.local_addr().unwrap().port();
+        let closed_targets: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let closed_targets_srv = closed_targets.clone();
+        let http_server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = http_listener.accept().await {
+                let closed_targets_conn = closed_targets_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let body = if first_line.contains("/json/version") {
+                        json!({
+                            "webSocketDebuggerUrl": format!("ws://127.0.0.1:{ws_port}/devtools/browser/test")
+                        })
+                        .to_string()
+                    } else if first_line.contains("/json/close/") {
+                        closed_targets_conn
+                            .lock()
+                            .unwrap()
+                            .push(first_line.to_owned());
+                        "Target is closing".to_owned()
+                    } else if first_line.contains("/json/new") {
+                        json!({
+                            "id": "TAB_FALLBACK_AFTER_CLOSE",
+                            "type": "page",
+                            "title": "Gemini",
+                            "url": "https://gemini.google.com/app",
+                            "webSocketDebuggerUrl": format!("ws://127.0.0.1:{ws_port}/devtools/page/TAB_FALLBACK_AFTER_CLOSE")
+                        })
+                        .to_string()
+                    } else {
+                        "[]".to_owned()
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let url = "https://gemini.google.com/app";
+        let target = open_tab_background(http_port, url, Duration::from_millis(600))
+            .await
+            .unwrap();
+        assert_eq!(target.id, "TAB_FALLBACK_AFTER_CLOSE");
+        assert!(
+            closed_targets
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.contains("/json/close/TAB_ORPHAN")),
+            "orphan background target must be closed before /json/new fallback"
+        );
+
+        http_server.abort();
+        ws_server.abort();
     }
 }

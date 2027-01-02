@@ -1634,7 +1634,7 @@ impl DelegatePage<'_> {
                 interactive_ready_streak = 0;
             }
             if opts.background
-                && !probe.input_ready
+                && !probe.generating
                 && !background_rescue_done
                 && !rescue_after.is_zero()
                 && ready_started.elapsed() >= rescue_after

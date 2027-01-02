@@ -771,6 +771,7 @@ async fn run_cli(args: Vec<String>) -> std::process::Output {
             .env_remove("GEMLATCH_UI_MODE")
             .env_remove("GEMLATCH_WEB_MODEL")
             .env_remove("GEMLATCH_READY_TIMEOUT_SEC")
+            .env_remove("GEMLATCH_BACKGROUND")
             .output()
             .unwrap()
     })
@@ -4366,5 +4367,221 @@ async fn delegate_background_mode_skips_tab_activation_and_bring_to_front() {
     assert!(
         *focus_emulation_calls.lock().unwrap() >= 1,
         "background mode should enable Emulation.setFocusEmulationEnabled"
+    );
+}
+
+#[tokio::test]
+async fn delegate_background_mode_rescues_stalled_gates_once() {
+    let gw = GatewayGuard::spawn(true).await;
+    let http_listener = TokioListener::bind("127.0.0.1:0").await.unwrap();
+    let http_port = http_listener.local_addr().unwrap().port();
+    let ws_listener = TokioListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_port = ws_listener.local_addr().unwrap().port();
+    let activate_calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let bring_to_front_calls = Arc::new(Mutex::new(0usize));
+    let focus_emulation_calls = Arc::new(Mutex::new(0usize));
+    let rescued = Arc::new(Mutex::new(false));
+
+    let activate_calls_http = activate_calls.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = http_listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 1024];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let req_line = req.lines().next().unwrap_or("");
+            if req_line.contains("/json/activate/") {
+                activate_calls_http
+                    .lock()
+                    .unwrap()
+                    .push(req_line.to_owned());
+                let body = "Target activated";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                continue;
+            }
+            let idle_fresh = json!({
+                "id": "TAB_BG_STALLED",
+                "type": "page",
+                "title": "Google Gemini",
+                "url": "https://gemini.google.com/app",
+                "webSocketDebuggerUrl": format!("ws://127.0.0.1:{ws_port}/devtools/page/TAB_BG_STALLED")
+            });
+            let body = if req_line.contains("/json/new") {
+                idle_fresh.to_string()
+            } else {
+                json!([idle_fresh]).to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let gw_port = gw.port;
+    let gw_key = gw.key.clone();
+    let bring_to_front_srv = bring_to_front_calls.clone();
+    let focus_emulation_srv = focus_emulation_calls.clone();
+    let rescued_srv = rescued.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = ws_listener.accept().await else {
+                break;
+            };
+            let gw_key = gw_key.clone();
+            let bring_to_front_conn = bring_to_front_srv.clone();
+            let focus_emulation_conn = focus_emulation_srv.clone();
+            let rescued_conn = rescued_srv.clone();
+            tokio::spawn(async move {
+                let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
+                let mut sent = false;
+                let mut inserted = false;
+                while let Some(Ok(msg)) = ws.next().await {
+                    let Message::Text(text) = msg else { continue };
+                    let req: Value = serde_json::from_str(&text).unwrap();
+                    let id = req["id"].as_u64().unwrap();
+                    let method = req["method"].as_str().unwrap_or("");
+                    let result = match method {
+                        "Page.bringToFront" => {
+                            *bring_to_front_conn.lock().unwrap() += 1;
+                            *rescued_conn.lock().unwrap() = true;
+                            json!({})
+                        }
+                        "Emulation.setFocusEmulationEnabled" => {
+                            *focus_emulation_conn.lock().unwrap() += 1;
+                            json!({})
+                        }
+                        "Input.insertText" => {
+                            inserted = true;
+                            let s = req["params"]["text"].as_str().unwrap_or("");
+                            if let Some((_, rest)) = s.split_once("task_id=\"")
+                                && let Some((tid, _)) = rest.split_once('"')
+                            {
+                                let tid = tid.to_owned();
+                                let key = gw_key.clone();
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(Duration::from_millis(80)).await;
+                                    let nonce_replies = Mutex::new(None);
+                                    respond_to_task(
+                                        gw_port,
+                                        &key,
+                                        &tid,
+                                        MockMode::NormalTaskHydrogen,
+                                        &nonce_replies,
+                                    )
+                                    .await;
+                                });
+                            }
+                            json!({})
+                        }
+                        "Runtime.evaluate" => {
+                            let expr = req["params"]["expression"].as_str().unwrap_or("");
+                            let val = if expr.contains("login_redirect") {
+                                let is_rescued = *rescued_conn.lock().unwrap();
+                                json!({
+                                    "url": "https://gemini.google.com/app",
+                                    "page_lang": "en",
+                                    "ready_state": if is_rescued { "complete" } else { "interactive" },
+                                    "logged_in": true,
+                                    "login_redirect": false,
+                                    "captcha_or_rate_limit": false,
+                                    "input_ready": true,
+                                    "input_empty": !inserted || sent,
+                                    "user_message_count": usize::from(sent),
+                                    "send_enabled": true,
+                                    "generating": false,
+                                    "approval_card_visible": false,
+                                    "reply_count": if sent { 1 } else { 0 },
+                                    "last_reply_len": 0,
+                                    "last_reply_fingerprint": 0,
+                                    "last_reply_preview": "",
+                                    "ui_mode": if is_rescued { json!("task") } else { Value::Null },
+                                    "web_model": if is_rescued { json!("Hydrogen") } else { Value::Null }
+                                })
+                            } else if expr.contains("send_button") {
+                                sent = true;
+                                json!(true)
+                            } else if expr.contains("mention_item") {
+                                json!(false)
+                            } else {
+                                json!(true)
+                            };
+                            json!({ "result": { "value": val } })
+                        }
+                        _ => json!({}),
+                    };
+                    let resp = json!({ "id": id, "result": result }).to_string();
+                    let _ = ws.send(Message::Text(resp.into())).await;
+                }
+            });
+        }
+    });
+
+    let task_dir = tempdir().unwrap();
+    let task_file = task_dir.path().join("task.md");
+    fs::write(&task_file, "Verify background rescue wake for stalled gates").unwrap();
+    let task_file_str = task_file.to_str().unwrap().to_owned();
+    let out = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_gemlatch"))
+            .args([
+                "delegate",
+                "--port",
+                &gw.port.to_string(),
+                "--cdp-port",
+                &http_port.to_string(),
+                "--task-file",
+                &task_file_str,
+                "--mention",
+                "MY",
+                "--ui-mode",
+                "task",
+                "--web-model",
+                "Hydrogen",
+                "--new-chat",
+                "--background",
+                "--format",
+                "json",
+            ])
+            .env("GEMLATCH_NO_NOTIFY", "1")
+            .env("GEMLATCH_READY_TIMEOUT_SEC", "4")
+            .env_remove("GEMLATCH_MENTION")
+            .env_remove("GEMLATCH_UI_MODE")
+            .env_remove("GEMLATCH_WEB_MODEL")
+            .env_remove("GEMLATCH_BACKGROUND")
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        activate_calls.lock().unwrap().len(),
+        1,
+        "stalled background tab should trigger one rescue /json/activate/: {:?}",
+        activate_calls.lock().unwrap()
+    );
+    assert_eq!(
+        *bring_to_front_calls.lock().unwrap(),
+        1,
+        "stalled background tab should trigger exactly one rescue Page.bringToFront"
+    );
+    assert!(
+        *focus_emulation_calls.lock().unwrap() >= 2,
+        "background mode should keep using Emulation.setFocusEmulationEnabled"
     );
 }
