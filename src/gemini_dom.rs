@@ -1864,6 +1864,42 @@ pub(crate) async fn attach_files_bound(
     }
 }
 
+pub async fn click_new_chat_button(cdp: &CdpClient) -> Result<bool, DomError> {
+    let script = r#"(() => {
+        const isVis = (el) => {
+            if (!el) return false;
+            if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+            const st = getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+        };
+        const matchesNewChat = (el) => {
+            const label = ((el.getAttribute('aria-label') || '') + ' ' + (el.innerText || '')).trim();
+            return /new\s*chat|新對話|新对话|新建对话/i.test(label);
+        };
+        const tryClick = (list) => {
+            for (const el of list) {
+                if (isVis(el)) {
+                    el.click();
+                    return true;
+                }
+            }
+            return false;
+        };
+        const appLinks = Array.from(document.querySelectorAll('a[href="/app"], a[href^="/app?"]'))
+            .filter(matchesNewChat);
+        if (tryClick(appLinks)) return true;
+        const sparkle = Array.from(document.querySelectorAll('a[data-test-id="side-nav-sparkle-button"]'));
+        if (tryClick(sparkle)) return true;
+        const generic = Array.from(document.querySelectorAll('a[aria-label], button[aria-label], [role="button"][aria-label]'))
+            .filter(matchesNewChat);
+        return tryClick(generic);
+    })()"#;
+    let val = cdp.eval_json(script).await?;
+    Ok(val.as_bool().unwrap_or(false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

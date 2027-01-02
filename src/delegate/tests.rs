@@ -200,6 +200,117 @@ async fn select_or_open_leased_tab_attaches_to_matching_tab_url_or_errors_cleanl
     assert!(!err.contains("abc123"), "leaked unrelated tab URL: {err}");
 }
 
+#[tokio::test]
+async fn select_or_open_leased_tab_reuses_idle_chat_tab_via_in_page_new_chat() {
+    use super::session::select_or_open_leased_tab;
+    use futures_util::{SinkExt, StreamExt};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_port = ws_listener.local_addr().unwrap().port();
+    let cdp_port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let is_fresh = Arc::new(AtomicBool::new(false));
+    let new_chat_clicks = Arc::new(AtomicUsize::new(0));
+    let is_fresh_srv = is_fresh.clone();
+    let clicks_srv = new_chat_clicks.clone();
+    let ws_server = tokio::spawn(async move {
+        while let Ok((stream, _)) = ws_listener.accept().await {
+            let is_fresh_conn = is_fresh_srv.clone();
+            let clicks_conn = clicks_srv.clone();
+            tokio::spawn(async move {
+                let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
+                while let Some(Ok(msg)) = ws.next().await {
+                    let Message::Text(text) = msg else { continue };
+                    let req: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    let id = req["id"].as_u64().unwrap();
+                    let expr = req["params"]["expression"].as_str().unwrap_or("");
+                    let value = if expr.contains("side-nav-sparkle-button") {
+                        clicks_conn.fetch_add(1, Ordering::SeqCst);
+                        is_fresh_conn.store(true, Ordering::SeqCst);
+                        serde_json::json!(true)
+                    } else if expr.contains("input_ready") {
+                        let fresh = is_fresh_conn.load(Ordering::SeqCst);
+                        serde_json::json!({
+                            "url": if fresh {
+                                "https://gemini.google.com/app?hl=en"
+                            } else {
+                                "https://gemini.google.com/app/old_done_chat"
+                            },
+                            "ready_state": "complete",
+                            "logged_in": true,
+                            "login_redirect": false,
+                            "captcha_required": false,
+                            "rate_limited": false,
+                            "input_ready": true,
+                            "input_empty": true,
+                            "send_enabled": false,
+                            "generating": false,
+                            "approval_card_visible": false,
+                            "reply_count": if fresh { 0 } else { 2 },
+                            "user_message_count": if fresh { 0 } else { 1 },
+                            "last_reply_len": if fresh { 0 } else { 42 },
+                            "last_reply_preview": ""
+                        })
+                    } else {
+                        serde_json::json!(true)
+                    };
+                    let resp = serde_json::json!({
+                        "id": id,
+                        "result": { "result": { "value": value } }
+                    });
+                    if ws.send(Message::Text(resp.to_string().into())).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    let targets = vec![CdpTarget {
+        id: "TAB_IDLE_CHAT".into(),
+        target_type: "page".into(),
+        title: "Old Done Chat".into(),
+        url: "https://gemini.google.com/app/old_done_chat".into(),
+        web_socket_debugger_url: Some(format!("ws://127.0.0.1:{ws_port}/devtools/page/TAB_IDLE")),
+    }];
+    let selectors = DomSelectors::default();
+
+    let (found, skip_mention, opened_new_tab, lease) = select_or_open_leased_tab(
+        cdp_port,
+        &targets,
+        None,
+        false,
+        None,
+        &selectors,
+        "t_reusenewchat000000000000000001",
+        None,
+        60,
+        Duration::from_secs(5),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(found.id, "TAB_IDLE_CHAT");
+    assert_eq!(found.url, "https://gemini.google.com/app?hl=en");
+    assert!(!skip_mention);
+    assert!(!opened_new_tab);
+    assert_eq!(new_chat_clicks.load(Ordering::SeqCst), 1);
+    drop(lease);
+    ws_server.abort();
+}
+
 #[test]
 fn session_chat_url_updates_only_for_specific_urls_without_regression() {
     let dir = tempdir().unwrap();

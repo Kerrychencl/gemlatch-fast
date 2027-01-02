@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
 use crate::cdp::{CdpClient, CdpTarget, close_tab, open_tab, open_tab_background};
-use crate::gemini_dom::{DomError, DomSelectors, probe_page};
+use crate::gemini_dom::{DomError, DomSelectors, click_new_chat_button, probe_page};
 use crate::local_http::{LocalHttpError, post_json};
 use crate::runtime_state::validate_task_id;
 use crate::task_bus::{McpHeartbeat, TaskRecord, TaskStatus};
@@ -357,6 +357,68 @@ async fn idle_tab_input_is_empty(cdp: &CdpClient, selectors: &DomSelectors) -> b
         .unwrap_or(false)
 }
 
+async fn wait_for_fresh_new_chat(
+    cdp: &CdpClient,
+    selectors: &DomSelectors,
+    timeout: Duration,
+) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if let Ok(Ok(probe)) =
+            tokio::time::timeout(Duration::from_secs(2), probe_page(cdp, selectors)).await
+            && is_fresh_gemini_app_url(&probe.url)
+            && probe.reply_count == 0
+            && !probe.generating
+            && probe.input_ready
+            && !probe.login_redirect
+            && !probe.captcha_required
+            && !probe.rate_limited
+        {
+            return Some(probe.url);
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        tokio::time::sleep((deadline - now).min(Duration::from_millis(200))).await;
+    }
+}
+
+async fn reset_idle_chat_tab_to_new_chat(
+    cdp: &CdpClient,
+    selectors: &DomSelectors,
+) -> Option<String> {
+    let clicked = tokio::time::timeout(Duration::from_secs(2), click_new_chat_button(cdp))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(false);
+    if clicked
+        && let Some(url) = wait_for_fresh_new_chat(cdp, selectors, Duration::from_secs(3)).await
+    {
+        return Some(url);
+    }
+
+    let nav_ok = cdp
+        .call(
+            "Page.navigate",
+            json!({ "url": GEMINI_APP_URL }),
+            Duration::from_secs(3),
+        )
+        .await
+        .ok()
+        .and_then(|v| {
+            v.get("frameId")
+                .and_then(Value::as_str)
+                .map(|s| !s.is_empty())
+        })
+        .unwrap_or(false);
+    if nav_ok {
+        return wait_for_fresh_new_chat(cdp, selectors, Duration::from_secs(4)).await;
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn select_or_open_leased_tab(
     cdp_port: u16,
@@ -439,7 +501,7 @@ pub(super) async fn select_or_open_leased_tab(
             Ok(None) => continue,
             Err(err) => return Err(format!("failed to acquire CDP target lease: {err}")),
         };
-        let Ok(cdp) = CdpClient::connect(ws_url, Duration::from_secs(2)).await else {
+        let Ok(cdp) = Box::pin(CdpClient::connect(ws_url, Duration::from_secs(2))).await else {
             drop(lease);
             continue;
         };
@@ -461,6 +523,57 @@ pub(super) async fn select_or_open_leased_tab(
             && idle_tab_input_is_empty(&cdp, selectors).await
         {
             return Ok(((*candidate).clone(), false, false, lease));
+        }
+        drop(lease);
+    }
+    // Reuse an already-hydrated idle completed Gemini chat tab by starting a fresh
+    // in-page "New chat" instead of cold-opening a brand-new tab every dispatch.
+    let mut idle_chat_candidates: Vec<&CdpTarget> = pages
+        .iter()
+        .copied()
+        .filter(|t| is_specific_gemini_chat_url(&t.url))
+        .collect();
+    idle_chat_candidates.sort_by_key(|tab| {
+        session.is_some_and(|sess| gemini_tab_urls_match(&tab.url, &sess.chat_url))
+    });
+    for candidate in idle_chat_candidates {
+        let Some(ws_url) = candidate.web_socket_debugger_url.as_deref() else {
+            continue;
+        };
+        let lease = match CdpTargetLease::try_acquire(
+            cdp_port,
+            &candidate.id,
+            task_id,
+            batch_id,
+            ttl_sec,
+        ) {
+            Ok(Some(lease)) => lease,
+            Ok(None) => continue,
+            Err(err) => return Err(format!("failed to acquire CDP target lease: {err}")),
+        };
+        let Ok(cdp) = Box::pin(CdpClient::connect(ws_url, Duration::from_secs(2))).await else {
+            drop(lease);
+            continue;
+        };
+        let Ok(Ok(probe)) =
+            tokio::time::timeout(Duration::from_secs(2), probe_page(&cdp, selectors)).await
+        else {
+            drop(lease);
+            continue;
+        };
+        if probe.input_ready
+            && !probe.generating
+            && !probe.approval_card_visible
+            && !probe.login_redirect
+            && !probe.captcha_required
+            && !probe.rate_limited
+            && idle_tab_input_is_empty(&cdp, selectors).await
+            && let Some(fresh_url) =
+                Box::pin(reset_idle_chat_tab_to_new_chat(&cdp, selectors)).await
+        {
+            let mut reused = candidate.clone();
+            reused.url = fresh_url;
+            return Ok((reused, false, false, lease));
         }
         drop(lease);
     }
