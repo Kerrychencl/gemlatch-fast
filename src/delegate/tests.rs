@@ -270,7 +270,11 @@ async fn select_or_open_leased_tab_reuses_idle_chat_tab_via_in_page_new_chat() {
                         "id": id,
                         "result": { "result": { "value": value } }
                     });
-                    if ws.send(Message::Text(resp.to_string().into())).await.is_err() {
+                    if ws
+                        .send(Message::Text(resp.to_string().into()))
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -294,7 +298,7 @@ async fn select_or_open_leased_tab_reuses_idle_chat_tab_via_in_page_new_chat() {
         false,
         None,
         &selectors,
-        "t_reusenewchat000000000000000001",
+        "t_11112222333344445555666677778888",
         None,
         60,
         Duration::from_secs(5),
