@@ -1171,6 +1171,7 @@ pub(super) async fn execute_prepared(
         opts.batch_id.as_deref(),
         lease_ttl_sec,
         open_tab_lock_timeout,
+        opts.background,
     )
     .await
     {
@@ -1261,8 +1262,10 @@ pub(super) async fn execute_prepared(
         }
     };
     let ui_hold_started = Instant::now();
-    // Best-effort bring tab forward so Chrome does not throttle cold-start hydration.
-    let _ = activate_tab(opts.cdp_port, &target.id, Duration::from_secs(2)).await;
+    if !opts.background {
+        // Best-effort bring tab forward so Chrome does not throttle cold-start hydration.
+        let _ = activate_tab(opts.cdp_port, &target.id, Duration::from_secs(2)).await;
+    }
     let connect_started = Instant::now();
     let cdp = match CdpClient::connect(ws_url, Duration::from_secs(5)).await {
         Ok(c) => c,
@@ -1279,7 +1282,12 @@ pub(super) async fn execute_prepared(
         }
     };
     let connect_ms = connect_started.elapsed().as_millis() as u64;
-    let _ = tokio::time::timeout(Duration::from_secs(2), cdp.bring_to_front()).await;
+    if opts.background {
+        cdp.set_silent_focus(true);
+        let _ = tokio::time::timeout(Duration::from_secs(2), cdp.set_focus_emulation(true)).await;
+    } else {
+        let _ = tokio::time::timeout(Duration::from_secs(2), cdp.bring_to_front()).await;
+    }
 
     let mut page = DelegatePage {
         opts: &opts,
@@ -1311,6 +1319,10 @@ pub(super) async fn execute_prepared(
         Some(Box::pin(page.prepare_and_send(session.as_ref(), skip_mention)).await)
     };
     let prepare_and_send_ms = prepare_started.elapsed().as_millis() as u64;
+    if opts.background {
+        let disable = page.cdp.set_focus_emulation(false);
+        let _ = tokio::time::timeout(Duration::from_secs(1), disable).await;
+    }
     let preparation = match prepare_outcome {
         None => {
             drop(ui_guard);
@@ -1520,7 +1532,10 @@ impl DelegatePage<'_> {
         let fresh_url = required_chat.is_none();
         let selected_url = current_url.clone();
         let ready_timeout = resolve_ready_timeout();
-        let ready_deadline = Instant::now() + ready_timeout;
+        let ready_started = Instant::now();
+        let ready_deadline = ready_started + ready_timeout;
+        let rescue_after = Duration::from_secs(6).min(ready_timeout / 2);
+        let mut background_rescue_done = false;
         let has_gates = opts.ui_mode.is_some() || !opts.web_model_candidates.is_empty();
         let mut interactive_ready_streak: u8 = 0;
         let mut complete_without_gates_since: Option<Instant> = None;
@@ -1617,6 +1632,21 @@ impl DelegatePage<'_> {
                 }
             } else {
                 interactive_ready_streak = 0;
+            }
+            if opts.background
+                && !probe.input_ready
+                && !background_rescue_done
+                && !rescue_after.is_zero()
+                && ready_started.elapsed() >= rescue_after
+            {
+                if let Some(tid) = web_meta.target_id.as_deref() {
+                    let _ = activate_tab(opts.cdp_port, tid, Duration::from_secs(2)).await;
+                }
+                let wake = cdp.bring_to_front_force();
+                let _ = tokio::time::timeout(Duration::from_secs(2), wake).await;
+                let emul = cdp.set_focus_emulation(true);
+                let _ = tokio::time::timeout(Duration::from_secs(2), emul).await;
+                background_rescue_done = true;
             }
             if Instant::now() >= ready_deadline {
                 return Err(StartError::Delegate(DelegateError::new(
@@ -3520,6 +3550,7 @@ mod tests {
             wait_if_busy: true,
             base_head: None,
             launch_stagger_ms: 0,
+            background: false,
             cancel_token: None,
             dispatch_paused: None,
         }

@@ -1,6 +1,6 @@
 //! Minimal pure-Rust Chrome DevTools Protocol (CDP) loopback client (no TLS).
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -75,6 +75,55 @@ pub async fn open_tab(cdp_port: u16, url: &str, timeout: Duration) -> Result<Cdp
         }
         Err(error) => Err(error.into()),
     }
+}
+
+async fn try_open_tab_background(cdp_port: u16, url: &str, timeout: Duration) -> Option<CdpTarget> {
+    let version_timeout = timeout.min(Duration::from_secs(2));
+    let version: Value = get_json(cdp_port, "/json/version", version_timeout)
+        .await
+        .ok()?;
+    let browser_ws = version
+        .get("webSocketDebuggerUrl")
+        .and_then(Value::as_str)
+        .filter(|s| s.starts_with("ws://"))?;
+    let connect_timeout = timeout.min(Duration::from_secs(2));
+    let browser_cdp = CdpClient::connect(browser_ws, connect_timeout).await.ok()?;
+    let create_timeout = timeout.min(Duration::from_secs(3));
+    let params = json!({ "url": url, "background": true });
+    let created = browser_cdp
+        .call("Target.createTarget", params, create_timeout)
+        .await
+        .ok()?;
+    let target_id = created
+        .get("targetId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    drop(browser_cdp);
+    for attempt in 0..10 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if let Ok(targets) = list_targets(cdp_port, Duration::from_secs(2)).await
+            && let Some(target) = targets
+                .into_iter()
+                .find(|t| t.id == target_id && t.web_socket_debugger_url.is_some())
+        {
+            return Some(target);
+        }
+    }
+    let _ = close_tab(cdp_port, target_id, Duration::from_secs(2)).await;
+    None
+}
+
+pub async fn open_tab_background(
+    cdp_port: u16,
+    url: &str,
+    timeout: Duration,
+) -> Result<CdpTarget, CdpError> {
+    if let Some(target) = try_open_tab_background(cdp_port, url, timeout).await {
+        return Ok(target);
+    }
+    open_tab(cdp_port, url, timeout).await
 }
 
 pub async fn activate_tab(
@@ -181,6 +230,7 @@ pub struct CdpEvent {
 pub struct CdpClient {
     ws_url: String,
     next_id: AtomicU64,
+    silent_focus: AtomicBool,
     tx: mpsc::Sender<(u64, String)>,
     pending: PendingMap,
     events_tx: broadcast::Sender<CdpEvent>,
@@ -307,6 +357,7 @@ impl CdpClient {
         Ok(Self {
             ws_url: ws_url.to_owned(),
             next_id: AtomicU64::new(1),
+            silent_focus: AtomicBool::new(false),
             tx,
             pending,
             events_tx,
@@ -322,7 +373,9 @@ impl CdpClient {
     ) -> Result<(), CdpError> {
         // Reuse the original page endpoint. Pending calls and queued frames belong
         // to the old connection and never transfer to the replacement.
+        let silent = self.silent_focus.load(Ordering::Relaxed);
         *self = Box::pin(Self::connect(&self.ws_url, timeout)).await?;
+        self.silent_focus.store(silent, Ordering::Relaxed);
         Ok(())
     }
 
@@ -388,11 +441,35 @@ impl CdpClient {
         .await
     }
 
-    pub async fn bring_to_front(&self) -> Result<(), CdpError> {
+    pub fn set_silent_focus(&self, enabled: bool) {
+        self.silent_focus.store(enabled, Ordering::Relaxed);
+    }
+
+    pub async fn set_focus_emulation(&self, enabled: bool) -> Result<(), CdpError> {
+        let params = json!({ "enabled": enabled });
+        let timeout = Duration::from_secs(3);
+        match self
+            .call("Emulation.setFocusEmulationEnabled", params, timeout)
+            .await
+        {
+            Ok(_) | Err(CdpError::Protocol(_)) => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub async fn bring_to_front_force(&self) -> Result<(), CdpError> {
         let _ = self
             .call("Page.bringToFront", json!({}), Duration::from_secs(5))
             .await?;
         Ok(())
+    }
+
+    pub async fn bring_to_front(&self) -> Result<(), CdpError> {
+        if self.silent_focus.load(Ordering::Relaxed) {
+            self.set_focus_emulation(true).await
+        } else {
+            self.bring_to_front_force().await
+        }
     }
 
     pub async fn eval_json(&self, expression: &str) -> Result<Value, CdpError> {
@@ -826,5 +903,122 @@ mod resource_tests {
         assert!(client.pending.lock().unwrap().is_empty());
         drop(client);
         peer.abort();
+    }
+
+    #[tokio::test]
+    async fn silent_focus_uses_emulation_instead_of_bring_to_front() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let recorded: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_srv = recorded.clone();
+        let peer = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let recorded_conn = recorded_srv.clone();
+                tokio::spawn(async move {
+                    let Ok(mut websocket) = tokio_tungstenite::accept_async(stream).await else {
+                        return;
+                    };
+                    while let Some(Ok(message)) = websocket.next().await {
+                        if let Message::Text(text) = message {
+                            let value: Value = serde_json::from_str(&text).unwrap();
+                            let method = value["method"].as_str().unwrap_or("").to_owned();
+                            let params = value["params"].clone();
+                            recorded_conn.lock().unwrap().push((method, params));
+                            let reply = json!({ "id": value["id"], "result": {} }).to_string();
+                            let _ = websocket.send(Message::Text(reply.into())).await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut client = CdpClient::connect(&format!("ws://{address}"), Duration::from_secs(3))
+            .await
+            .unwrap();
+
+        client.bring_to_front().await.unwrap();
+        {
+            let calls = recorded.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, "Page.bringToFront");
+        }
+
+        client.set_silent_focus(true);
+        recorded.lock().unwrap().clear();
+        client.bring_to_front().await.unwrap();
+        {
+            let calls = recorded.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, "Emulation.setFocusEmulationEnabled");
+            assert_eq!(calls[0].1["enabled"], true);
+        }
+
+        recorded.lock().unwrap().clear();
+        client.bring_to_front_force().await.unwrap();
+        {
+            let calls = recorded.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, "Page.bringToFront");
+        }
+
+        client
+            .reconnect_for_observation(Duration::from_secs(3))
+            .await
+            .unwrap();
+        recorded.lock().unwrap().clear();
+        client.bring_to_front().await.unwrap();
+        {
+            let calls = recorded.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, "Emulation.setFocusEmulationEnabled");
+            assert_eq!(calls[0].1["enabled"], true);
+        }
+
+        drop(client);
+        peer.abort();
+    }
+
+    #[tokio::test]
+    async fn open_tab_background_falls_back_to_json_new() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let body = if first_line.contains("/json/version") {
+                        "{}".to_owned()
+                    } else if first_line.contains("/json/new") {
+                        json!({
+                            "id": "TAB_FALLBACK",
+                            "type": "page",
+                            "title": "Gemini",
+                            "url": "https://gemini.google.com/app",
+                            "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/TAB_FALLBACK"
+                        })
+                        .to_string()
+                    } else {
+                        "[]".to_owned()
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let url = "https://gemini.google.com/app";
+        let target = open_tab_background(port, url, Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert_eq!(target.id, "TAB_FALLBACK");
+        server.abort();
     }
 }

@@ -93,6 +93,8 @@ param(
 
     [switch]$NoWaitIfBusy,
 
+    [switch]$Foreground,
+
     [string[]]$AllowWrite = @(),
 
     [string[]]$ForbidWrite = @()
@@ -346,6 +348,9 @@ if ($isBatch) {
     if (-not [string]::IsNullOrWhiteSpace($ReportPath)) {
         $baseArgs += @('--report-path', $ReportPath.Trim())
     }
+    if (-not $Foreground) {
+        $baseArgs += '--background'
+    }
 } else {
     $baseArgs = @(
         'delegate',
@@ -463,6 +468,9 @@ if ($isBatch) {
     }
     if ($needsWorkspaceSwitch) {
         $baseArgs += @('--workspace', $resolvedTargetDir)
+    }
+    if (-not $Foreground) {
+        $baseArgs += '--background'
     }
 }
 

@@ -357,6 +357,9 @@ pub(super) struct DelegateArgs {
     /// Exit with code 14 if cross-review finds BLOCKER or CHANGES_REQUESTED.
     #[arg(long)]
     pub(super) fail_on_review_blocker: bool,
+    /// Run CDP dispatch in background silent mode without stealing OS window focus (or GEMLATCH_BACKGROUND=1).
+    #[arg(long)]
+    pub(super) background: bool,
 }
 
 #[derive(Args)]
@@ -412,6 +415,9 @@ pub(super) struct DelegateBatchArgs {
     /// Optional TOML file overriding built-in Gemini Web DOM selectors.
     #[arg(long)]
     pub(super) selectors: Option<PathBuf>,
+    /// Run CDP dispatch in background silent mode without stealing OS window focus (or GEMLATCH_BACKGROUND=1).
+    #[arg(long)]
+    pub(super) background: bool,
 }
 
 #[derive(Subcommand)]

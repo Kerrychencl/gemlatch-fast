@@ -271,6 +271,7 @@ pub(super) async fn run_cross_review(
         wait_if_busy: false,
         base_head: None,
         launch_stagger_ms: 0,
+        background: primary_opts.background,
         cancel_token: primary_opts.cancel_token.clone(),
         dispatch_paused: primary_opts.dispatch_paused.clone(),
     };

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
-use crate::cdp::{CdpClient, CdpTarget, close_tab, open_tab};
+use crate::cdp::{CdpClient, CdpTarget, close_tab, open_tab, open_tab_background};
 use crate::gemini_dom::{DomError, DomSelectors, probe_page};
 use crate::local_http::{LocalHttpError, post_json};
 use crate::runtime_state::validate_task_id;
@@ -369,6 +369,7 @@ pub(super) async fn select_or_open_leased_tab(
     batch_id: Option<&str>,
     ttl_sec: u64,
     ui_lock_timeout: Duration,
+    background: bool,
 ) -> Result<(CdpTarget, bool, bool, CdpTargetLease), String> {
     let pages: Vec<&CdpTarget> = targets
         .iter()
@@ -467,9 +468,12 @@ pub(super) async fn select_or_open_leased_tab(
         .await
         .map_err(|e| format!("failed to acquire CDP UI dispatch lock: {e}"))?;
     for _ in 0..crate::task_bus::MAX_CONCURRENT_TASKS {
-        let tab = open_tab(cdp_port, GEMINI_APP_URL, Duration::from_secs(5))
-            .await
-            .map_err(|e| format!("failed to open Gemini tab via CDP: {e}"))?;
+        let tab = if background {
+            open_tab_background(cdp_port, GEMINI_APP_URL, Duration::from_secs(5)).await
+        } else {
+            open_tab(cdp_port, GEMINI_APP_URL, Duration::from_secs(5)).await
+        }
+        .map_err(|e| format!("failed to open Gemini tab via CDP: {e}"))?;
         match CdpTargetLease::try_acquire(cdp_port, &tab.id, task_id, batch_id, ttl_sec) {
             Ok(Some(lease)) => return Ok((tab, false, true, lease)),
             Ok(None) => {

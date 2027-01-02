@@ -149,6 +149,13 @@ fn environment_web_models() -> Vec<String> {
         .unwrap_or_default()
 }
 
+pub fn background_mode_from_env() -> bool {
+    std::env::var("GEMLATCH_BACKGROUND").is_ok_and(|value| {
+        let trimmed = value.trim();
+        trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+    })
+}
+
 pub fn exit_reason_for_code(code: i32) -> &'static str {
     match code {
         EXIT_COMPLETED => "completed",
@@ -340,6 +347,8 @@ pub struct DelegateOptions {
     pub base_head: Option<String>,
     #[serde(default)]
     pub launch_stagger_ms: u64,
+    #[serde(default)]
+    pub background: bool,
     #[serde(skip)]
     pub cancel_token: Option<tokio_util::sync::CancellationToken>,
     #[serde(skip)]

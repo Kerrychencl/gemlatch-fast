@@ -380,6 +380,7 @@ async fn main() {
             } else {
                 0
             };
+            let background = args.background || gemlatch::delegate::background_mode_from_env();
             let code = Box::pin(run_delegate(DelegateOptions {
                 prompt,
                 constraints: args.constraints,
@@ -430,6 +431,7 @@ async fn main() {
                 wait_if_busy: args.wait_if_busy,
                 base_head: None,
                 launch_stagger_ms,
+                background,
                 cancel_token: None,
                 dispatch_paused: None,
             }))
@@ -445,6 +447,7 @@ async fn main() {
                 .mention
                 .or_else(|| std::env::var("GEMLATCH_MENTION").ok());
             let web_model_candidates = parse_web_model_candidates(&args.web_models);
+            let background = args.background || gemlatch::delegate::background_mode_from_env();
             let code = Box::pin(run_delegate_batch(BatchCliOptions {
                 batch_file: args.batch_file,
                 resume: args.resume,
@@ -463,6 +466,7 @@ async fn main() {
                 report_path: args.report_path,
                 format,
                 selectors_path: args.selectors,
+                background,
             }))
             .await;
             std::process::exit(code);

@@ -115,11 +115,14 @@ if (-not (Test-Path -LiteralPath $ProfileDir -PathType Container)) {
 $chromeArgs = @(
     "--remote-debugging-port=$CdpPort",
     ('--user-data-dir="{0}"' -f $ProfileDir),
-    ('"{0}"' -f $Url)
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding'
 )
 if (-not [string]::IsNullOrWhiteSpace($UiUrl)) {
     $chromeArgs += ('"{0}"' -f $UiUrl)
 }
+$chromeArgs += ('"{0}"' -f $Url)
 
 Write-Host "Starting $browserLabel with CDP on 127.0.0.1:$CdpPort..." -ForegroundColor Cyan
 Start-Process -FilePath $resolvedChrome -ArgumentList $chromeArgs | Out-Null

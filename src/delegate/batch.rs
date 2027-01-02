@@ -530,6 +530,7 @@ pub struct BatchCliOptions {
     pub report_path: Option<PathBuf>,
     pub format: OutputFormat,
     pub selectors_path: Option<PathBuf>,
+    pub background: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1996,6 +1997,7 @@ fn build_item_delegate_options(
         wait_if_busy: false,
         base_head: pinned_base_head.map(str::to_owned),
         launch_stagger_ms,
+        background: cli.background,
         cancel_token,
         dispatch_paused: None,
     };
