@@ -921,7 +921,7 @@ async fn managed_detach_wait_commits_after_review_and_keeps_original_status() {
     let report = cli_json(&wait, 0);
     let commit = report["commit_sha"].as_str().unwrap();
     assert_eq!(report["isolation_branch"], format!("gemlatch/{id}"));
-    assert_eq!(report["review"]["verdict"], "APPROVE");
+    assert_eq!(report["review"]["verdict"], "APPROVE", "{}", report["review"]);
     assert_eq!(
         git_in(&root, &["show", &format!("{commit}:src/lib.rs")]),
         b"pub fn base() -> u8 { 2 }\n"
@@ -987,7 +987,7 @@ async fn isolated_cross_review_report_survives_worktree_cleanup() {
     assert!(!gateway.runtime_dir().join("isolation_lease.json").exists());
 
     let review = &report["review"];
-    assert_eq!(review["verdict"], "APPROVE");
+    assert_eq!(review["verdict"], "APPROVE", "{review}");
     let review_id = review["review_task_id"].as_str().unwrap();
     let path = review["review_report_path"].as_str().unwrap();
     let reports_dir = fs::canonicalize(gateway.runtime_dir().join("reports")).unwrap();
@@ -4528,7 +4528,11 @@ async fn delegate_background_mode_rescues_stalled_gates_once() {
 
     let task_dir = tempdir().unwrap();
     let task_file = task_dir.path().join("task.md");
-    fs::write(&task_file, "Verify background rescue wake for stalled gates").unwrap();
+    fs::write(
+        &task_file,
+        "Verify background rescue wake for stalled gates",
+    )
+    .unwrap();
     let task_file_str = task_file.to_str().unwrap().to_owned();
     let out = tokio::task::spawn_blocking(move || {
         Command::new(env!("CARGO_BIN_EXE_gemlatch"))
