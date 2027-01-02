@@ -319,11 +319,7 @@ async fn spawn_mock_chrome(
             let recorded = recorded.clone();
             let last_task_id = last_task_id.clone();
             let nonce_replies = Arc::new(Mutex::new(None));
-            let ws_id = {
-                let mut guard = ws_counter.lock().unwrap();
-                *guard += 1;
-                *guard
-            };
+            let ws_counter = ws_counter.clone();
             let selected_model = selected_model.clone();
             let gw_key = gw_key.clone();
             let mode = mode.clone();
@@ -340,6 +336,13 @@ async fn spawn_mock_chrome(
                 let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(stream, capture_route).await
                 else {
                     return;
+                };
+                let ws_id = if opened_fresh {
+                    let mut guard = ws_counter.lock().unwrap();
+                    *guard += 1;
+                    *guard
+                } else {
+                    0
                 };
                 let mut prompt_sent = false;
                 let mut follow_up_sent = false;
