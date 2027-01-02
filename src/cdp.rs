@@ -96,7 +96,9 @@ async fn try_open_tab_background(
         .and_then(Value::as_str)
         .filter(|s| s.starts_with("ws://"))?;
     let connect_timeout = remaining()?.min(Duration::from_secs(2));
-    let browser_cdp = CdpClient::connect(browser_ws, connect_timeout).await.ok()?;
+    let browser_cdp = Box::pin(CdpClient::connect(browser_ws, connect_timeout))
+        .await
+        .ok()?;
     let create_timeout = remaining()?.min(Duration::from_secs(3));
     let params = json!({ "url": url, "background": true });
     let created = browser_cdp
@@ -136,7 +138,7 @@ pub async fn open_tab_background(
     timeout: Duration,
 ) -> Result<CdpTarget, CdpError> {
     let deadline = tokio::time::Instant::now() + timeout;
-    if let Some(target) = try_open_tab_background(cdp_port, url, deadline).await {
+    if let Some(target) = Box::pin(try_open_tab_background(cdp_port, url, deadline)).await {
         return Ok(target);
     }
     let fallback_timeout = deadline

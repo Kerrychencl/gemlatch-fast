@@ -1160,18 +1160,20 @@ pub(super) async fn execute_prepared(
         Duration::from_secs(30)
     };
     let dispatch_wait_started = Instant::now();
-    let (target, skip_mention, opened_new_tab, _target_lease) = match select_or_open_leased_tab(
-        opts.cdp_port,
-        &targets,
-        session.as_ref(),
-        opts.continue_chat,
-        opts.tab_url.as_deref(),
-        &selectors,
-        &task_id,
-        opts.batch_id.as_deref(),
-        lease_ttl_sec,
-        open_tab_lock_timeout,
-        opts.background,
+    let (target, skip_mention, opened_new_tab, _target_lease) = match Box::pin(
+        select_or_open_leased_tab(
+            opts.cdp_port,
+            &targets,
+            session.as_ref(),
+            opts.continue_chat,
+            opts.tab_url.as_deref(),
+            &selectors,
+            &task_id,
+            opts.batch_id.as_deref(),
+            lease_ttl_sec,
+            open_tab_lock_timeout,
+            opts.background,
+        ),
     )
     .await
     {
@@ -1267,7 +1269,7 @@ pub(super) async fn execute_prepared(
         let _ = activate_tab(opts.cdp_port, &target.id, Duration::from_secs(2)).await;
     }
     let connect_started = Instant::now();
-    let cdp = match CdpClient::connect(ws_url, Duration::from_secs(5)).await {
+    let cdp = match Box::pin(CdpClient::connect(ws_url, Duration::from_secs(5))).await {
         Ok(c) => c,
         Err(err) => {
             drop(ui_guard);

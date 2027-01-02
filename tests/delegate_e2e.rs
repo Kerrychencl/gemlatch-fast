@@ -921,7 +921,11 @@ async fn managed_detach_wait_commits_after_review_and_keeps_original_status() {
     let report = cli_json(&wait, 0);
     let commit = report["commit_sha"].as_str().unwrap();
     assert_eq!(report["isolation_branch"], format!("gemlatch/{id}"));
-    assert_eq!(report["review"]["verdict"], "APPROVE", "{}", report["review"]);
+    assert_eq!(
+        report["review"]["verdict"], "APPROVE",
+        "{}",
+        report["review"]
+    );
     assert_eq!(
         git_in(&root, &["show", &format!("{commit}:src/lib.rs")]),
         b"pub fn base() -> u8 { 2 }\n"
